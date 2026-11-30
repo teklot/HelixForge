@@ -13,6 +13,7 @@ public sealed class DeviceRegistry
     private readonly Dictionary<string, IDevice> _devicesById = new Dictionary<string, IDevice>(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<Type, List<IDevice>> _devicesByType = new Dictionary<Type, List<IDevice>>();
     private readonly Dictionary<Type, object> _typeSnapshots = new Dictionary<Type, object>();
+    private readonly List<IDevice> _registrationOrder = new List<IDevice>();
 
     /// <summary>
     /// Gets the total number of registered devices.
@@ -36,6 +37,7 @@ public sealed class DeviceRegistry
             throw new InvalidOperationException($"A device with ID '{device.DeviceId}' is already registered.");
 
         _devicesById[device.DeviceId] = device;
+        _registrationOrder.Add(device);
 
         var types = GetImplementedDeviceTypes(device);
         foreach (var type in types)
@@ -62,6 +64,7 @@ public sealed class DeviceRegistry
             return false;
 
         _devicesById.Remove(deviceId);
+        _registrationOrder.Remove(device);
 
         var types = GetImplementedDeviceTypes(device);
         foreach (var type in types)
@@ -105,8 +108,29 @@ public sealed class DeviceRegistry
     /// Retrieves all devices matching the specified type.
     /// </summary>
     /// <typeparam name="T">The device interface type.</typeparam>
-    /// <returns>An enumerable of matching devices (empty if none found).</returns>
-    public IEnumerable<T> GetAllByType<T>() where T : class, IDevice
+    /// <returns>A cached snapshot array of matching devices (empty if none found).</returns>
+    /// <remarks>
+    /// Registration and unregistration are expected during composition, before the
+    /// runtime loop starts. The returned array is a snapshot invalidated by later
+    /// registration changes; it must not be mutated.
+    /// </remarks>
+    public T[] GetAllByType<T>() where T : class, IDevice
+    {
+        return GetAllImplementing<T>();
+    }
+
+    /// <summary>
+    /// Retrieves all registered devices that implement the specified type, including
+    /// non-device capability interfaces such as <see cref="ITickable"/>.
+    /// </summary>
+    /// <typeparam name="T">The interface type to match.</typeparam>
+    /// <returns>A cached snapshot array in registration order (empty if none found).</returns>
+    /// <remarks>
+    /// Registration and unregistration are expected during composition, before the
+    /// runtime loop starts. The returned array is a snapshot invalidated by later
+    /// registration changes; it must not be mutated.
+    /// </remarks>
+    public T[] GetAllImplementing<T>() where T : class
     {
         if (!_devicesByType.TryGetValue(typeof(T), out var list))
             return Array.Empty<T>();
@@ -124,10 +148,10 @@ public sealed class DeviceRegistry
     /// <summary>
     /// Gets all registered devices.
     /// </summary>
-    /// <returns>An enumerable of all registered devices.</returns>
+    /// <returns>A snapshot of all registered devices in registration order.</returns>
     public IReadOnlyList<IDevice> GetAllDevices()
     {
-        return _devicesById.Values.ToList().AsReadOnly();
+        return new List<IDevice>(_registrationOrder).AsReadOnly();
     }
 
     /// <summary>
@@ -154,11 +178,8 @@ public sealed class DeviceRegistry
         {
             foreach (var iface in interfaceType.GetInterfaces())
             {
-                if (iface != typeof(IDisposable) && typeof(IDevice).IsAssignableFrom(iface))
-                {
-                    if (!types.Contains(iface))
-                        types.Add(iface);
-                }
+                if (iface != typeof(IDisposable) && !types.Contains(iface))
+                    types.Add(iface);
             }
             interfaceType = interfaceType.BaseType;
         }

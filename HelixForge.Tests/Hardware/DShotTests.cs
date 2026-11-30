@@ -181,4 +181,90 @@ public class DShotMotorDeviceTests
         Assert.False(motor.IsInitialized);
         Assert.False(motor.IsActive);
     }
+
+    [Fact]
+    public void Disarm_RejectsThrottleAndSendsDisarmFrame()
+    {
+        var transport = new FakeDShotTransport();
+        using var motor = new DShotMotorDevice("esc-01", transport);
+        motor.Initialize();
+        motor.SetThrottle(0.6);
+
+        motor.Disarm();
+
+        Assert.False(motor.IsArmed);
+        Assert.Equal(0.0, motor.Throttle);
+        Assert.Equal(0, transport.Frames[transport.Frames.Count - 1]);
+        Assert.Throws<InvalidOperationException>(() => motor.SetThrottle(0.5));
+    }
+
+    [Fact]
+    public void Arm_AfterDisarm_AllowsCommands()
+    {
+        var transport = new FakeDShotTransport();
+        using var motor = new DShotMotorDevice("esc-01", transport);
+        motor.Initialize();
+        motor.Disarm();
+
+        motor.Arm();
+        motor.SetThrottle(0.5);
+
+        Assert.True(motor.IsArmed);
+        Assert.Equal(DShotCodec.Encode(0.5), transport.Frames[transport.Frames.Count - 1]);
+    }
+
+    [Fact]
+    public void Update_WithSlewRate_LimitsFrameChange()
+    {
+        var transport = new FakeDShotTransport();
+        using var motor = new DShotMotorDevice("esc-01", transport)
+        {
+            MaxThrottleSlewRate = 1.0
+        };
+        motor.Initialize();
+        motor.SetThrottle(1.0);
+
+        motor.Update(TimeSpan.FromMilliseconds(100));
+
+        Assert.Equal(DShotCodec.Encode(0.1), transport.Frames[transport.Frames.Count - 1]);
+        Assert.Equal(1.0, motor.Throttle);
+    }
+
+    [Fact]
+    public void Update_WatchdogDisarmsAfterCommandTimeout()
+    {
+        var clock = new ManualClock();
+        var transport = new FakeDShotTransport();
+        using var motor = new DShotMotorDevice("esc-01", transport, clock: clock)
+        {
+            CommandTimeout = TimeSpan.FromMilliseconds(50)
+        };
+        motor.Initialize();
+        motor.SetThrottle(0.5);
+
+        clock.Advance(TimeSpan.FromMilliseconds(40));
+        motor.Update(TimeSpan.FromMilliseconds(10));
+        Assert.True(motor.IsArmed);
+
+        clock.Advance(TimeSpan.FromMilliseconds(20));
+        motor.Update(TimeSpan.FromMilliseconds(10));
+
+        Assert.False(motor.IsArmed);
+        Assert.Equal(0, transport.Frames[transport.Frames.Count - 1]);
+    }
+
+    [Fact]
+    public void SelfTest_ReflectsArmedState()
+    {
+        using var motor = new DShotMotorDevice("esc-01", new FakeDShotTransport());
+
+        Assert.False(motor.SelfTest());
+
+        motor.Initialize();
+        Assert.True(motor.SelfTest());
+        Assert.Equal(DeviceHealthState.Healthy, motor.Health.State);
+
+        motor.Disarm();
+        Assert.False(motor.SelfTest());
+    }
 }

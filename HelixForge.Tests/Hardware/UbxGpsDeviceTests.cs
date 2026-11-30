@@ -1,5 +1,6 @@
 using System;
 using System.Buffers.Binary;
+using System.IO;
 using HelixForge.Hardware.Drivers;
 using HelixForge.Hardware.Transports;
 
@@ -133,6 +134,87 @@ public class UbxGpsDeviceTests
         Assert.True(transport.Disposed);
     }
 
+    [Fact]
+    public void Read_UsesTimestampRelativeToInitialize()
+    {
+        var transport = new FakeSerialTransport();
+        var clock = new ManualClock();
+        using var device = new UbxGpsDevice("gps-01", transport, clock);
+        device.Initialize();
+        transport.Feed(BuildNavPvt(latitude: 377749000));
+
+        clock.Advance(TimeSpan.FromMilliseconds(250));
+        GpsData reading = device.Read();
+
+        Assert.Equal(TimeSpan.FromMilliseconds(250), reading.Timestamp);
+    }
+
+    [Fact]
+    public void Initialize_MarksHealthyAndSelfTestPasses()
+    {
+        var (device, _) = CreateDevice();
+
+        Assert.Equal(DeviceHealthState.Healthy, device.Health.State);
+        Assert.True(device.SelfTest());
+
+        device.Dispose();
+
+        Assert.False(device.SelfTest());
+        Assert.Equal(DeviceHealthState.Unknown, device.Health.State);
+    }
+
+    [Fact]
+    public void Initialize_TransportFailure_MarksFaulted()
+    {
+        var transport = new FlakySerialTransport(failures: 0, throwOnOpen: true);
+        using var device = new UbxGpsDevice("gps-01", transport);
+
+        Assert.Throws<InvalidOperationException>(() => device.Initialize());
+
+        Assert.Equal(DeviceHealthState.Faulted, device.Health.State);
+        Assert.Equal("open failed", device.Health.LastError);
+    }
+
+    [Fact]
+    public void Read_TransientFailure_RetriesAndRecovers()
+    {
+        var transport = new FlakySerialTransport(failures: 1);
+        transport.Feed(BuildNavPvt(latitude: 377749000));
+        using var device = new UbxGpsDevice(
+            "gps-01",
+            transport,
+            new ManualClock(),
+            new RetryPolicy(2, TimeSpan.Zero),
+            new ManualDelayStrategy());
+        device.Initialize();
+
+        GpsData reading = device.Read();
+
+        Assert.Equal(37.7749, reading.Latitude, 6);
+        Assert.Equal(1, device.Health.RetryCount);
+        Assert.Equal(DeviceHealthState.Healthy, device.Health.State);
+    }
+
+    [Fact]
+    public void Read_PersistentFailure_RetriesExhaustedAndMarksFaulted()
+    {
+        var transport = new FlakySerialTransport(failures: 5);
+        transport.Feed(BuildNavPvt(latitude: 377749000));
+        using var device = new UbxGpsDevice(
+            "gps-01",
+            transport,
+            clock: null,
+            retryPolicy: new RetryPolicy(2, TimeSpan.Zero),
+            delay: new ManualDelayStrategy());
+        device.Initialize();
+
+        Assert.Throws<IOException>(() => device.Read());
+
+        Assert.Equal(DeviceHealthState.Faulted, device.Health.State);
+        Assert.Equal("read failed", device.Health.LastError);
+        Assert.Equal(1, device.Health.RetryCount);
+    }
+
     private static (UbxGpsDevice Device, FakeSerialTransport Transport) CreateDevice()
     {
         var transport = new FakeSerialTransport();
@@ -190,5 +272,49 @@ public class UbxGpsDeviceTests
         frame[frame.Length - 2] = checksumA;
         frame[frame.Length - 1] = checksumB;
         return frame;
+    }
+
+    private sealed class FlakySerialTransport : ISerialTransport
+    {
+        private readonly FakeSerialTransport _inner = new FakeSerialTransport();
+        private readonly bool _throwOnOpen;
+        private int _failuresLeft;
+
+        public FlakySerialTransport(int failures, bool throwOnOpen = false)
+        {
+            _failuresLeft = failures;
+            _throwOnOpen = throwOnOpen;
+        }
+
+        public bool IsOpen => _inner.IsOpen;
+
+        public int BytesToRead => _inner.BytesToRead;
+
+        public void Feed(byte[] bytes) => _inner.Feed(bytes);
+
+        public void Open()
+        {
+            if (_throwOnOpen)
+                throw new InvalidOperationException("open failed");
+
+            _inner.Open();
+        }
+
+        public void Close() => _inner.Close();
+
+        public byte[] ReadAvailable()
+        {
+            if (_failuresLeft > 0)
+            {
+                _failuresLeft--;
+                throw new IOException("read failed");
+            }
+
+            return _inner.ReadAvailable();
+        }
+
+        public void Write(byte[] bytes) => _inner.Write(bytes);
+
+        public void Dispose() => _inner.Dispose();
     }
 }

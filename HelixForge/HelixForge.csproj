@@ -12,8 +12,11 @@
     <PackageLicenseFile>LICENSE</PackageLicenseFile>
     <PackageTags>HelixForge;HardwareAbstraction;Simulation;Robotics;UAV;Telemetry;dotnet-library</PackageTags>
     <PackageReleaseNotes>
-      - Empty GPS readings now report no fix instead of a false 3D fix
-      - Device lookups by type now reuse a cached snapshot, removing per-step allocations while keeping results stable during enumeration
+      - One runtime loop now drives both simulated and real hardware, with pause, resume, cancellation, and optional wall-clock pacing
+      - Devices can update at different rates while keeping a deterministic order
+      - Device lookups by type return reusable arrays, and capability lookups avoid per-step allocations
+      - Motors arm on successful startup, disarm on shutdown, and can be armed or disarmed explicitly
+      - Added an injectable clock, retry policy, and device health reporting for deterministic tests and safer hardware operation
     </PackageReleaseNotes>
     <PackageProjectUrl>https://github.com/teklot/HelixForge</PackageProjectUrl>
     <RepositoryUrl>https://github.com/teklot/HelixForge.git</RepositoryUrl>

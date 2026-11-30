@@ -12,8 +12,7 @@
     <PackageLicenseFile>LICENSE</PackageLicenseFile>
     <PackageTags>HelixForge;Telemetry;Observability;Robotics;dotnet-library</PackageTags>
     <PackageReleaseNotes>
-      - A failing telemetry sink can no longer stop publishing or abort a simulation step
-      - Added failure count and last-error diagnostics so sink problems can be investigated
+      - No telemetry API changes in this release; publishing remains a one-way side channel that cannot affect simulation or device behavior
     </PackageReleaseNotes>
     <PackageProjectUrl>https://github.com/teklot/HelixForge</PackageProjectUrl>
     <RepositoryUrl>https://github.com/teklot/HelixForge.git</RepositoryUrl>

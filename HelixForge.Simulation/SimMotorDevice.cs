@@ -5,13 +5,14 @@ namespace HelixForge.Simulation;
 /// <summary>
 /// Simulated motor/ESC device with configurable response dynamics and current draw.
 /// </summary>
-public sealed class SimMotorDevice : IMotorDevice, ICurrentConsumer
+public sealed class SimMotorDevice : IMotorDevice, ICurrentConsumer, ITickable
 {
     private readonly MotorSimConfig _config;
     private double _currentThrottle;
     private double _targetThrottle;
     private double _currentRpm;
     private bool _initialized;
+    private bool _armed;
 
     /// <summary>
     /// Creates a new simulated motor device.
@@ -34,7 +35,10 @@ public sealed class SimMotorDevice : IMotorDevice, ICurrentConsumer
     public bool IsInitialized => _initialized;
 
     /// <inheritdoc/>
-    public bool IsActive => _initialized;
+    public bool IsActive => _armed;
+
+    /// <inheritdoc/>
+    public bool IsArmed => _armed;
 
     /// <inheritdoc/>
     public double Throttle => _currentThrottle;
@@ -52,6 +56,28 @@ public sealed class SimMotorDevice : IMotorDevice, ICurrentConsumer
             throw new InvalidOperationException($"Device '{DeviceId}' is already initialized.");
 
         _initialized = true;
+        _armed = true;
+        _currentThrottle = _config.InitialThrottle;
+        _targetThrottle = _config.InitialThrottle;
+        _currentRpm = _config.InitialThrottle * _config.MaxRpm;
+    }
+
+    /// <inheritdoc/>
+    public void Arm()
+    {
+        if (!_initialized)
+            throw new InvalidOperationException($"Device '{DeviceId}' is not initialized.");
+
+        _armed = true;
+    }
+
+    /// <inheritdoc/>
+    public void Disarm()
+    {
+        _armed = false;
+        _currentThrottle = 0.0;
+        _targetThrottle = 0.0;
+        _currentRpm = 0.0;
     }
 
     /// <inheritdoc/>
@@ -60,11 +86,16 @@ public sealed class SimMotorDevice : IMotorDevice, ICurrentConsumer
         _currentThrottle = _config.InitialThrottle;
         _targetThrottle = _config.InitialThrottle;
         _currentRpm = _config.InitialThrottle * _config.MaxRpm;
+        _armed = _initialized;
     }
 
     /// <inheritdoc/>
     public void SetThrottle(double normalizedThrottle)
     {
+        if (!_initialized)
+            throw new InvalidOperationException($"Device '{DeviceId}' is not initialized.");
+        if (!_armed)
+            throw new InvalidOperationException($"Device '{DeviceId}' is disarmed.");
         if (normalizedThrottle < 0.0 || normalizedThrottle > 1.0)
             throw new ArgumentOutOfRangeException(nameof(normalizedThrottle), "Throttle must be between 0.0 and 1.0.");
 
@@ -91,5 +122,11 @@ public sealed class SimMotorDevice : IMotorDevice, ICurrentConsumer
     }
 
     /// <inheritdoc/>
-    public void Dispose() { }
+    public void Dispose()
+    {
+        _armed = false;
+        _currentThrottle = 0.0;
+        _targetThrottle = 0.0;
+        _currentRpm = 0.0;
+    }
 }

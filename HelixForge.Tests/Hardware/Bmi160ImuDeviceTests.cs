@@ -1,5 +1,4 @@
 using System;
-using System.Threading;
 using HelixForge.Hardware.Drivers;
 
 namespace HelixForge.Tests.Hardware;
@@ -151,26 +150,29 @@ public class Bmi160ImuDeviceTests
     public void Read_TimestampAdvancesSinceInitialize()
     {
         var bus = new FakeI2cBus();
-        using var device = new Bmi160ImuDevice("imu-01", 0x68, bus);
+        var clock = new ManualClock();
+        using var device = new Bmi160ImuDevice("imu-01", 0x68, bus, clock);
         device.Initialize();
 
-        Thread.Sleep(20);
+        clock.Advance(TimeSpan.FromMilliseconds(20));
         ImuData reading = device.Read();
 
-        Assert.True(reading.Timestamp > TimeSpan.Zero);
+        Assert.Equal(TimeSpan.FromMilliseconds(20), reading.Timestamp);
     }
 
     [Fact]
     public void Read_TimestampIsMonotonic()
     {
         var bus = new FakeI2cBus();
-        using var device = new Bmi160ImuDevice("imu-01", 0x68, bus);
+        var clock = new ManualClock();
+        using var device = new Bmi160ImuDevice("imu-01", 0x68, bus, clock);
         device.Initialize();
 
+        clock.Advance(TimeSpan.FromMilliseconds(10));
         ImuData first = device.Read();
-        Thread.Sleep(10);
+        clock.Advance(TimeSpan.FromMilliseconds(5));
         ImuData second = device.Read();
 
-        Assert.True(second.Timestamp >= first.Timestamp);
+        Assert.True(second.Timestamp > first.Timestamp);
     }
 }

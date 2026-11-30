@@ -1,17 +1,20 @@
 using System;
+using HelixForge.Runtime;
 
 namespace HelixForge.Simulation;
 
 /// <summary>
 /// Deterministic, time-step-based simulation coordinator.
-/// Advances virtual time and calls Update on registered sensors each step.
-/// Does not depend on telemetry; observation is via events or ITelemetryPublisher injection.
+/// Advances virtual time and drives registered tickable devices through a
+/// multi-rate scheduler. Does not depend on telemetry; observation is via events
+/// or <see cref="ITelemetryPublisher"/> injection.
 /// </summary>
-public sealed class SimulationEngine
+public sealed class SimulationEngine : IRuntimeBackend
 {
     private readonly DeviceRegistry _registry;
     private readonly ITelemetryPublisher? _telemetry;
     private readonly SimulationConfig _config;
+    private readonly DeviceUpdateScheduler _scheduler;
     private TimeSpan _currentTime;
     private int _stepCount;
 
@@ -22,11 +25,28 @@ public sealed class SimulationEngine
     /// <param name="telemetry">Optional telemetry publisher for observation.</param>
     /// <param name="config">Simulation configuration.</param>
     public SimulationEngine(DeviceRegistry registry, ITelemetryPublisher? telemetry, SimulationConfig config)
+        : this(registry, telemetry, config, null)
+    {
+    }
+
+    /// <summary>
+    /// Creates a new simulation engine with an optional health monitor.
+    /// </summary>
+    /// <param name="registry">Device registry containing all devices to simulate.</param>
+    /// <param name="telemetry">Optional telemetry publisher for observation.</param>
+    /// <param name="config">Simulation configuration.</param>
+    /// <param name="healthMonitor">Optional monitor receiving per-device update outcomes.</param>
+    public SimulationEngine(
+        DeviceRegistry registry,
+        ITelemetryPublisher? telemetry,
+        SimulationConfig config,
+        DeviceHealthMonitor? healthMonitor)
     {
         _registry = registry ?? throw new ArgumentNullException(nameof(registry));
         _telemetry = telemetry;
         _config = config ?? throw new ArgumentNullException(nameof(config));
         _currentTime = config.StartTime;
+        _scheduler = BuildScheduler(healthMonitor);
     }
 
     /// <summary>Current simulation time.</summary>
@@ -42,28 +62,31 @@ public sealed class SimulationEngine
     public event EventHandler<SimulationStepCompletedEventArgs>? StepCompleted;
 
     /// <summary>
-    /// Advances the simulation by one time step.
-    /// Updates all sensors and motor devices in the registry.
+    /// Advances the simulation by one configured time step.
     /// </summary>
     public void Step()
     {
-        foreach (var sensor in _registry.GetAllByType<ISensor>())
-            sensor.Update(_config.TimeStep);
+        Step(_config.TimeStep);
+    }
 
-        foreach (var motor in _registry.GetAllByType<SimMotorDevice>())
-            motor.Update(_config.TimeStep);
+    /// <summary>
+    /// Advances the simulation by the specified elapsed time.
+    /// </summary>
+    /// <param name="deltaTime">Elapsed time for this step. Must be greater than zero.</param>
+    public void Step(TimeSpan deltaTime)
+    {
+        if (deltaTime <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(deltaTime), "Step time must be greater than zero.");
 
-        foreach (var servo in _registry.GetAllByType<SimServoDevice>())
-            servo.Update(_config.TimeStep);
-
-        foreach (var drive in _registry.GetAllByType<SimDifferentialDriveDevice>())
-            drive.Update(_config.TimeStep);
-
-        _currentTime += _config.TimeStep;
+        _scheduler.Update(deltaTime);
+        _currentTime += deltaTime;
         _stepCount++;
 
-        PublishTelemetry();
-        StepCompleted?.Invoke(this, new SimulationStepCompletedEventArgs(_currentTime, _stepCount, _config.TimeStep));
+        DeviceTelemetryPublisher.Publish(_registry, _telemetry, _currentTime);
+
+        EventHandler<SimulationStepCompletedEventArgs>? handler = StepCompleted;
+        if (handler != null)
+            handler(this, new SimulationStepCompletedEventArgs(_currentTime, _stepCount, deltaTime));
     }
 
     /// <summary>
@@ -90,6 +113,9 @@ public sealed class SimulationEngine
     /// <param name="onStep">Callback invoked after each step with the current simulation time.</param>
     public void Run(TimeSpan duration, Action<TimeSpan> onStep)
     {
+        if (onStep == null)
+            throw new ArgumentNullException(nameof(onStep));
+
         var endTime = _currentTime + duration;
         int iterationsThisRun = 0;
         while (_currentTime < endTime)
@@ -109,73 +135,30 @@ public sealed class SimulationEngine
     {
         _currentTime = _config.StartTime;
         _stepCount = 0;
+        _scheduler.Reset();
 
-        foreach (var device in _registry.GetAllDevices())
-            device.Reset();
+        var devices = _registry.GetAllDevices();
+        for (int i = 0; i < devices.Count; i++)
+            devices[i].Reset();
     }
 
-    private void PublishTelemetry()
+    private DeviceUpdateScheduler BuildScheduler(DeviceHealthMonitor? healthMonitor)
     {
-        if (_telemetry == null)
-            return;
+        var scheduler = new DeviceUpdateScheduler(_config.ErrorPolicy, healthMonitor);
+        IReadOnlyList<IDevice> devices = _registry.GetAllDevices();
 
-        foreach (var imu in _registry.GetAllByType<IImuDevice>())
+        for (int i = 0; i < devices.Count; i++)
         {
-            var data = imu.LatestReading;
-            _telemetry.Publish(imu.DeviceId, "orientation.x", data.Orientation.X, _currentTime);
-            _telemetry.Publish(imu.DeviceId, "orientation.y", data.Orientation.Y, _currentTime);
-            _telemetry.Publish(imu.DeviceId, "orientation.z", data.Orientation.Z, _currentTime);
-            var angVel = data.AngularVelocity;
-            var accel = data.Acceleration;
-            _telemetry.Publish(imu.DeviceId, "angular_velocity", in angVel, _currentTime);
-            _telemetry.Publish(imu.DeviceId, "acceleration", in accel, _currentTime);
+            IDevice device = devices[i];
+            if (!(device is ITickable tickable))
+                continue;
+
+            TimeSpan interval = _config.DeviceUpdateIntervals.TryGetValue(device.DeviceId, out TimeSpan configured)
+                ? configured
+                : _config.TimeStep;
+            scheduler.Add(device.DeviceId, interval, tickable.Update);
         }
 
-        foreach (var motor in _registry.GetAllByType<IMotorDevice>())
-            _telemetry.Publish(motor.DeviceId, "throttle", motor.Throttle, _currentTime);
-
-        foreach (var servo in _registry.GetAllByType<IServoDevice>())
-            _telemetry.Publish(servo.DeviceId, "angle", servo.Angle, _currentTime);
-
-        foreach (var gps in _registry.GetAllByType<IGpsDevice>())
-        {
-            var data = gps.LatestReading;
-            _telemetry.Publish(gps.DeviceId, "latitude", data.Latitude, _currentTime);
-            _telemetry.Publish(gps.DeviceId, "longitude", data.Longitude, _currentTime);
-            _telemetry.Publish(gps.DeviceId, "altitude", data.Altitude, _currentTime);
-            _telemetry.Publish(gps.DeviceId, "fix_status", (double)data.FixStatus, _currentTime);
-        }
-
-        foreach (var mag in _registry.GetAllByType<IMagnetometerDevice>())
-        {
-            var data = mag.LatestReading;
-            var field = data.MagneticField;
-            _telemetry.Publish(mag.DeviceId, "magnetic_field", in field, _currentTime);
-        }
-
-        foreach (var barometer in _registry.GetAllByType<IBarometerDevice>())
-        {
-            var data = barometer.LatestReading;
-            _telemetry.Publish(barometer.DeviceId, "pressure", data.Pressure, _currentTime);
-            _telemetry.Publish(barometer.DeviceId, "altitude", data.Altitude, _currentTime);
-        }
-
-        foreach (var battery in _registry.GetAllByType<IBatteryDevice>())
-        {
-            var data = battery.LatestReading;
-            _telemetry.Publish(battery.DeviceId, "voltage", data.Voltage, _currentTime);
-            _telemetry.Publish(battery.DeviceId, "current", data.Current, _currentTime);
-            _telemetry.Publish(battery.DeviceId, "soc", data.ChargeFraction, _currentTime);
-        }
-
-        foreach (var drive in _registry.GetAllByType<IDifferentialDriveDevice>())
-        {
-            var data = drive.LatestReading;
-            _telemetry.Publish(drive.DeviceId, "pose.x", data.Pose.X, _currentTime);
-            _telemetry.Publish(drive.DeviceId, "pose.y", data.Pose.Y, _currentTime);
-            _telemetry.Publish(drive.DeviceId, "pose.yaw", data.Pose.Yaw, _currentTime);
-            _telemetry.Publish(drive.DeviceId, "linear_speed", data.LinearSpeed, _currentTime);
-            _telemetry.Publish(drive.DeviceId, "angular_speed", data.AngularSpeed, _currentTime);
-        }
+        return scheduler;
     }
 }

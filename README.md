@@ -31,6 +31,7 @@ HelixForge is a shared abstraction layer for hardware on .NET — **the vocabula
 - [Domain Model](#domain-model)
   - [`IDevice`](#idevice)
   - [`ISensor`](#isensor)
+  - [`ITickable`](#itickable)
   - [`IImuDevice`](#iimuDevice)
   - [`IMotorDevice`](#imotordevice)
   - [`IGpsDevice`](#igpsdevice)
@@ -46,6 +47,10 @@ HelixForge is a shared abstraction layer for hardware on .NET — **the vocabula
   - [`Vector3`](#vector3)
   - [`DeviceRegistry`](#deviceregistry)
   - [`SimulationEngine`](#simulationengine)
+  - [`RuntimeHost`](#runtimehost)
+  - [`DeviceComposition`](#devicecomposition)
+  - [`IClock`](#iclock)
+  - [`Device Health and Retry`](#device-health-and-retry)
   - [`TelemetryBus`](#telemetrybus)
   - [`CsvSink`](#csvsink)
   - [`BufferedSink`](#bufferedsink)
@@ -91,10 +96,11 @@ The entire domain model lives in `HelixForge` — **core abstractions with zero 
                                     ▼
 ┌───────────────────────────────────────────────────────────────────────┐
 │                    HelixForge (core contracts)                        │
-│   IDevice · ISensor · IActuator · ICurrentConsumer                    │
+│   IDevice · ISensor · ITickable · IActuator · ICurrentConsumer        │
 │   IImuDevice · IGpsDevice · IMotorDevice · IServoDevice               │
 │   IMagnetometerDevice · IBarometerDevice · IBatteryDevice             │
 │   IDifferentialDriveDevice · Vector3 · DeviceRegistry                 │
+│   IClock · IDeviceHealth · RuntimeHost · DeviceComposition            │
 │   ITelemetryPublisher · ExecutionMode                                 │
 └───────────────────────────────────┬───────────────────────────────────┘
                                     │
@@ -149,6 +155,8 @@ var motor = new SimMotorDevice("motor-01", new MotorSimConfig
 
 registry.Register(imu);
 registry.Register(motor);
+imu.Initialize();
+motor.Initialize();
 ```
 
 Your control code never knows whether `IImuDevice` is real or simulated. The interface is the contract.
@@ -186,6 +194,23 @@ var config = new SimulationConfig
 ```
 
 Same device seed, same noise, same orientation trajectory, same motor response. The engine itself owns no RNG, so determinism is explicit at the device boundary and control algorithms stay regression-testable.
+
+### Runtime and Safety
+
+One runtime host drives both execution modes. A device composition resolves the simulated or real implementation for each slot, so the control loop never branches on mode:
+
+```csharp
+var composition = new DeviceComposition(ExecutionMode.Simulation);
+composition.Add(
+    new DelegateDeviceFactory("imu-01", () => new SimImuDevice("imu-01", imuConfig)),
+    new DelegateDeviceFactory("imu-01", () => new Bmi160ImuDevice("imu-01", 1, 0x68)));
+
+IReadOnlyList<IDevice> devices = composition.Build(registry);
+```
+
+`RuntimeHost` owns the loop: cancellation, pause/resume, optional wall-clock pacing, and a fail-fast or isolate-and-continue error policy. Devices that implement `ITickable` are scheduled at per-device intervals, so sensors can run faster than actuator updates. In hardware mode, motor commands are additionally protected by arm/disarm state, an optional command watchdog, and a throttle slew-rate limit.
+
+See [RuntimeHost](#runtimehost), [DeviceComposition](#devicecomposition), and [Device Health and Retry](#device-health-and-retry) for the full surface.
 
 ## Use Cases
 
@@ -254,11 +279,11 @@ The delegate sink pattern remains available for consumer-owned backends; HelixFo
 
 | Package | Description |
 |---|---|
-| **HelixForge** | Core abstractions: `IDevice`, `ISensor`, `IActuator`, `IImuDevice`, `IGpsDevice`, `IMagnetometerDevice`, `IBarometerDevice`, `IMotorDevice`, `IServoDevice`, `IBatteryDevice`, `IDifferentialDriveDevice`, `Vector3`, `ImuData`, `GpsData`, `MagData`, `BarometerData`, `BatteryData`, `Pose2D`, `GpsFixStatus`, `DeviceRegistry`, `ITelemetryPublisher` |
-| **HelixForge.Simulation** | Deterministic simulation engine: `SimulationEngine`, `SimImuDevice`, `SimMotorDevice`, `SimServoDevice`, `SimGpsDevice`, `SimMagDevice`, `SimBarometerDevice`, `SimBatteryDevice`, `SimDifferentialDriveDevice`, `MotorMixer`, `SimulationConfig`, configurable noise, drift, dropout, and environment models |
+| **HelixForge** | Core abstractions: `IDevice`, `ISensor`, `ITickable`, `IActuator`, `IImuDevice`, `IGpsDevice`, `IMagnetometerDevice`, `IBarometerDevice`, `IMotorDevice`, `IServoDevice`, `IBatteryDevice`, `IDifferentialDriveDevice`, `Vector3`, `ImuData`, `GpsData`, `MagData`, `BarometerData`, `BatteryData`, `Pose2D`, `GpsFixStatus`, `DeviceRegistry`, `ITelemetryPublisher`, `IClock`, `IDeviceHealth`, `DeviceComposition`, `RuntimeHost` |
+| **HelixForge.Simulation** | Deterministic simulation engine: `SimulationEngine` with multi-rate scheduling, `SimImuDevice`, `SimMotorDevice`, `SimServoDevice`, `SimGpsDevice`, `SimMagDevice`, `SimBarometerDevice`, `SimBatteryDevice`, `SimDifferentialDriveDevice`, `MotorMixer`, `SimulationConfig`, configurable noise, drift, dropout, and environment models |
 | **HelixForge.Control** | Control library: `PidController`, `ComplementaryFilter`, `MadgwickFilter`, `ScalarKalmanFilter`, `TrapezoidalProfile`, `Quaternion` — allocation-free control logic for any backend |
 | **HelixForge.Telemetry** | Telemetry bus and sinks: `TelemetryBus`, `TelemetryEvent`, `ConsoleSink`, `DelegateSink`, `CsvSink`, `BufferedSink`, `TelemetryDropPolicy`, `ITelemetrySink` |
-| **HelixForge.Hardware** | Real hardware device drivers: BMI160 IMU (I2C/SPI), NMEA and UBX GPS (UART), PWM and DShot motor ESCs — each behind a small transport seam (`II2cBus`, `ISpiBus`, `ISerialTransport`, `IPwmChannel`, `IDShotTransport`) for hardware-free unit testing |
+| **HelixForge.Hardware** | Real hardware device drivers: BMI160 IMU (I2C/SPI), NMEA and UBX GPS (UART), PWM and DShot motor ESCs — each behind a small transport seam (`II2cBus`, `ISpiBus`, `ISerialTransport`, `IPwmChannel`, `IDShotTransport`) for hardware-free unit testing. Motors support arm/disarm, command watchdogs, and slew limiting; drivers expose health and retry through `IDeviceHealth` |
 | **HelixForge.Instruments** | Instrument & industrial device models: `SimOscilloscopeDevice`, `SimDaqDevice`, `SimPlcDevice`, `SimBenchPsuDevice`, `SimBatteryCyclerDevice` — deterministic sims with a standalone SCPI wire seam (`SimScpiInstrument`, IEEE-488.2 block framing) |
 
 ## Installation
@@ -301,6 +326,8 @@ var motor = new SimMotorDevice("motor-01", new MotorSimConfig
 
 registry.Register(imu);
 registry.Register(motor);
+imu.Initialize();
+motor.Initialize();
 
 // Set up telemetry
 var telemetry = new TelemetryBus();
@@ -332,14 +359,21 @@ public interface IDevice
 ```
 
 ### `ISensor`
-Extends `IDevice`. Adds time-stepped data acquisition.
+Extends `IDevice` and `ITickable`. Adds time-stepped data acquisition.
 
 ```csharp
-public interface ISensor : IDevice
+public interface ISensor : IDevice, ITickable
+{
+}
+
+public interface ITickable
 {
     void Update(TimeSpan deltaTime);
 }
 ```
+
+### `ITickable`
+Any device whose internal state advances with time, including stateful actuators such as motors and servos. A runtime backend schedules every tickable device, so actuator dynamics do not depend on a separate motor-update loop.
 
 ### `IImuDevice`
 Specialized sensor: orientation, angular velocity, and acceleration.
@@ -353,13 +387,18 @@ Vector3 accel = data.Acceleration;         // m/s^2
 ```
 
 ### `IMotorDevice`
-Specialized actuator: throttle control.
+Specialized actuator: throttle control with explicit arm/disarm safety.
 
 ```csharp
 var motor = registry.GetByType<IMotorDevice>();
-motor.SetThrottle(0.75);    // 0.0 to 1.0
-double t = motor.Throttle;  // current throttle
+motor.Initialize();          // arms on successful initialization
+motor.SetThrottle(0.75);     // 0.0 to 1.0
+double t = motor.Throttle;   // current throttle
+motor.Disarm();              // zeroes output and rejects new commands
+motor.Arm();                 // re-enables commands
 ```
+
+`Initialize()` arms a motor, `Dispose()` disarms it, and `Reset()` re-arms it if the device is initialized. A disarmed motor rejects `SetThrottle` with `InvalidOperationException` and drives a neutral/disarmed signal.
 
 ### `IGpsDevice`
 Specialized sensor: position, velocity, and fix quality.
@@ -504,19 +543,98 @@ var registry = new DeviceRegistry();
 registry.Register(imu);
 IDevice? found = registry.GetById("imu-01");
 IImuDevice? byType = registry.GetByType<IImuDevice>();
-IEnumerable<IImuDevice> all = registry.GetAllByType<IImuDevice>();
+IImuDevice[] all = registry.GetAllByType<IImuDevice>();       // cached snapshot array
+ITickable[] tickables = registry.GetAllImplementing<ITickable>();
+IReadOnlyList<IDevice> devices = registry.GetAllDevices();      // registration order
 ```
 
+`GetAllByType<T>()` and `GetAllImplementing<T>()` return cached snapshot arrays in registration order; the array is invalidated by the next registration change and must not be mutated. `GetAllImplementing<T>()` also matches optional capability interfaces such as `ITickable` and `IDeviceHealth`.
+
+**Threading:** registration and unregistration are expected during composition, before the runtime loop starts. Read the registry from the loop, populate it up front.
+
 ### `SimulationEngine`
-Deterministic time-step coordinator. Advances virtual time and calls `Update()` on all registered sensors each step.
+Deterministic time-step coordinator. Advances virtual time and drives every registered `ITickable` device through a multi-rate scheduler.
 
 ```csharp
 var engine = new SimulationEngine(registry, telemetry, config);
-engine.Step();                                    // one step
+engine.Step();                                    // one configured time step
+engine.Step(TimeSpan.FromMilliseconds(5));        // explicit elapsed time
 engine.Run(TimeSpan.FromSeconds(10));             // run for duration
 engine.Run(TimeSpan.FromSeconds(10), t => { });   // with callback
 engine.Reset();                                   // return to initial state
 ```
+
+The engine implements `IRuntimeBackend`, so `RuntimeHost` can drive it. Per-device update intervals come from `SimulationConfig.SetDeviceUpdateInterval`; devices without an interval update at `TimeStep`. The default error policy is `FailFast`.
+
+### `RuntimeHost`
+Drives either backend with one loop: cancellation, pause/resume, optional wall-clock pacing, and an error policy.
+
+```csharp
+using HelixForge.Runtime;
+
+using var host = new RuntimeHost(engine, new RuntimeHostOptions
+{
+    Duration = TimeSpan.FromSeconds(30),
+    ErrorPolicy = DeviceErrorPolicy.FailFast,
+    PaceWithWallClock = false
+});
+
+host.Run(currentTime => controlLoop(currentTime), cancellationToken);
+host.StepOnce();   // single step, useful in tests
+host.Pause();
+host.Resume();
+host.Stop();
+```
+
+`DeviceErrorPolicy.FailFast` rethrows the first device failure. `IsolateAndContinue` records the failure in the health monitor and keeps the loop running. Pacing uses an injectable `IDelayStrategy`, so tests never need to sleep.
+
+### `DeviceComposition`
+Resolves one logical device set for simulation or real hardware from a single configuration.
+
+```csharp
+var composition = new DeviceComposition(ExecutionMode.Real);
+composition.AddSimulationOnly(new DelegateDeviceFactory("imu-01", () => new SimImuDevice("imu-01", imuConfig)));
+composition.AddHardwareOnly(new DelegateDeviceFactory("imu-01", () => new Bmi160ImuDevice("imu-01", 1, 0x68)));
+composition.AddShared(new DelegateDeviceFactory("battery-01", () => new SimBatteryDevice("battery-01", batteryConfig)));
+
+IReadOnlyList<IDevice> devices = composition.Build(registry);
+```
+
+`Build` creates devices in registration order, validates that each factory returns the advertised device ID, registers each device before creating the next (so later factories can resolve earlier devices), and initializes them. On failure it disposes and unregisters everything it created.
+
+### `IClock`
+Injectable monotonic clock used for timestamps, watchdogs, and health snapshots.
+
+```csharp
+public interface IClock
+{
+    TimeSpan Elapsed { get; }
+}
+```
+
+`StopwatchClock` is the production default. `ManualClock` advances only when a test calls `Advance` or `Set`. `IDelayStrategy` pairs with it: `ThreadDelayStrategy` sleeps, `ManualDelayStrategy` records requested delays instead. Drivers accept both, so timestamp, arming, watchdog, and retry behavior are fully deterministic in tests.
+
+### `Device Health and Retry`
+`IDeviceHealth` is an optional interface implemented by hardware drivers:
+
+```csharp
+DeviceHealthSnapshot health = device.Health;
+// health.State       Unknown | Healthy | Degraded | Faulted
+// health.LastError
+// health.RetryCount
+// health.Timestamp
+bool ok = device.SelfTest();
+```
+
+`DeviceHealthTracker` records the transitions; `DeviceHealthMonitor` aggregates per-device outcomes from the runtime scheduler. `RetryPolicy` (max attempts plus delay) drives `RetryRunner`, which retries synchronously on the calling thread — there is no background reconnect thread. A retry increments the health retry count and marks the device degraded; exhaustion rethrows the last failure.
+
+The registry can find health-capable devices by capability:
+
+```csharp
+IDeviceHealth[] healthDevices = registry.GetAllImplementing<IDeviceHealth>();
+```
+
+**Threading:** health snapshots are plain immutable values. The monitor is intended to be written by the runtime loop and read after a step, not shared across unsynchronized threads.
 
 ### `TelemetryBus`
 Central bus that routes events to registered sinks.
@@ -529,6 +647,8 @@ bus.Publish("imu-01", "orientation.x", 1.5, TimeSpan.FromSeconds(1));
 bus.RemoveSink(sink);
 bus.Dispose();
 ```
+
+Add or remove sinks during setup, before the runtime loop starts; publishing fans out synchronously on the loop thread. Slow sinks belong behind a `BufferedSink`, which moves their work to a background thread without blocking the producer.
 
 ### `CsvSink`
 Persists events as tidy-long CSV: `timestamp_ms,device_id,metric,value`. Vector metrics expand into `.x`, `.y`, and `.z` rows; values use invariant culture and `\n` line endings, and fields are RFC 4180 escaped.
@@ -636,6 +756,8 @@ driver code runs on a board or against an in-memory fake in unit tests.
 | `IPwmChannel` | duty-cycle PWM output | `PwmChannelAdapter` |
 | `IDShotTransport` | encoded DShot frames | timing co-processor integration |
 
+`II2cBusExtensions.Scan(first, last)` probes a 7-bit address range, disposes every probe device immediately, and returns the addresses that acknowledged. Pass `first`/`last` to narrow the scan; the default range is `0x08`–`0x77`.
+
 ```csharp
 using HelixForge.Hardware.Drivers;
 
@@ -646,37 +768,45 @@ ImuData reading = imu.Read();
 
 ### `Bmi160ImuDevice`
 BMI160 IMU over I2C. Reads a single 12-byte burst covering gyroscope (`0x0C–0x11`) and
-accelerometer (`0x12–0x17`) data, scales it to rad/s and m/s², and stamps readings from a
-monotonic `Stopwatch`. A driver built from a bus ID owns and disposes that bus; a driver
-built from a supplied `II2cBus` only disposes its own device.
+accelerometer (`0x12–0x17`) data, scales it to rad/s and m/s², and stamps readings from an
+injectable `IClock` (a monotonic `StopwatchClock` by default). Construction accepts a retry
+policy and delay strategy; reads record health and retries. A driver built from a bus ID owns
+and disposes that bus; a driver built from a supplied `II2cBus` only disposes its own device.
 
 ### `Bmi160SpiImuDevice`
 The same chip over SPI (mode 0 or 3, up to 10 MHz). A read of `0x7F` switches the chip into
 SPI mode, after which register reads set the read bit (`0x80`) and discard the two leading
-dummy bytes. Gyro and accelerometer parsing matches the I2C driver.
+dummy bytes. Gyro and accelerometer parsing, clock injection, health, and retry match the I2C
+driver.
 
 ### `NmeaGpsDevice`
 Parses `$--GGA` (position, altitude, and fix quality) and `$--RMC` (speed plus course over
 ground) NMEA 0183 sentences from a byte stream, buffering partial lines across reads. GGA
 quality `0` maps to `GpsFixStatus.NoFix`; any higher quality maps to `Fix3D`. RMC speed and
 course become a north/east velocity vector, preserving the existing vertical component and
-fix status. Any two-character talker ID (`GP`, `GN`, `GL`, ...) is accepted.
+fix status. Any two-character talker ID (`GP`, `GN`, `GL`, ...) is accepted. Timestamps are
+relative to `Initialize`, and reads use an optional clock, retry policy, and health tracker.
 
 ### `UbxGpsDevice`
 Parses u-blox UBX `NAV-PVT` (class `0x01`, id `0x07`, 92-byte payload) frames. Sync bytes,
 length, and the Fletcher-8 checksum are validated; garbage and partial frames are retained
 or skipped without losing the next valid frame. UBX velocities are NED in millimetres per
-second and map to `GpsData.Velocity` as north/east/up with the down component negated.
+second and map to `GpsData.Velocity` as north/east/up with the down component negated. Like
+the NMEA driver, it supports an injected clock, retries, health, and self-test.
 
 ### `PwmMotorDevice`
 Drives a conventional hobby ESC with 50 Hz PWM: throttle `[0, 1]` maps to 1000–2000 µs
 pulses, and initialization holds the disarmed pulse for the arming delay (2 s by default).
+The motor arms on successful initialization and supports explicit `Arm()` / `Disarm()`.
+`MaxThrottleSlewRate` limits how fast throttle can change per update, and an optional
+`CommandTimeout` watchdog disarms the motor when commands stop arriving.
 
 ### `DShotMotorDevice` / `DShotCodec`
 Builds 16-bit DShot frames: 11 throttle bits (0 disarms; 48–2047 is the throttle band), a
 telemetry-request bit, and a 4-bit CRC (`v ^ (v >> 4) ^ (v >> 8)`). The motor driver sends
 frames through `IDShotTransport`, which is expected to run on a timing-capable co-processor
-— managed code cannot meet DShot's microsecond timing.
+— managed code cannot meet DShot's microsecond timing. It shares the PWM driver's
+arm/disarm, slew-rate, and watchdog safety behavior.
 
 ```csharp
 using HelixForge.Hardware.Drivers;

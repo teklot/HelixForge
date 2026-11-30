@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using HelixForge;
 using HelixForge.Control;
+using HelixForge.Runtime;
 using HelixForge.Simulation;
 using HelixForge.Telemetry;
 
@@ -20,11 +21,6 @@ internal static class SimulationDemo
     /// <param name="duration">Total simulation duration.</param>
     public static void Run(TelemetryBus telemetry, TimeSpan timeStep, TimeSpan duration)
     {
-        var simConfig = new SimulationConfig
-        {
-            TimeStep = timeStep
-        };
-
         var imuConfig = new ImuSimConfig
         {
             AccelerometerNoise = 0.005,
@@ -39,11 +35,6 @@ internal static class SimulationDemo
             MaxCurrentAmps = 15.0
         };
 
-        var registry = new DeviceRegistry();
-        var imu = new SimImuDevice("imu-01", imuConfig);
-        var motorLeft = new SimMotorDevice("motor-left", motorConfig);
-        var motorRight = new SimMotorDevice("motor-right", motorConfig);
-
         var batteryConfig = new BatterySimConfig
         {
             FullVoltage = 12.6,
@@ -52,23 +43,42 @@ internal static class SimulationDemo
             CapacityAh = 5.0,
             InitialCharge = 1.0
         };
-        var battery = new SimBatteryDevice("battery-01", batteryConfig,
-            new List<ICurrentConsumer> { motorLeft, motorRight });
 
-        registry.Register(imu);
-        registry.Register(motorLeft);
-        registry.Register(motorRight);
-        registry.Register(battery);
+        var registry = new DeviceRegistry();
+        var composition = new DeviceComposition(ExecutionMode.Simulation);
 
-        imu.Initialize();
-        motorLeft.Initialize();
-        motorRight.Initialize();
-        battery.Initialize();
+        composition.AddSimulationOnly(new DelegateDeviceFactory(
+            "imu-01", () => new SimImuDevice("imu-01", imuConfig)));
+        composition.AddSimulationOnly(new DelegateDeviceFactory(
+            "motor-left", () => new SimMotorDevice("motor-left", motorConfig)));
+        composition.AddSimulationOnly(new DelegateDeviceFactory(
+            "motor-right", () => new SimMotorDevice("motor-right", motorConfig)));
+        composition.AddSimulationOnly(new DelegateDeviceFactory(
+            "battery-01",
+            created => new SimBatteryDevice(
+                "battery-01",
+                batteryConfig,
+                created.GetAllImplementing<ICurrentConsumer>())));
 
-        var engine = new SimulationEngine(registry, telemetry, simConfig);
+        IReadOnlyList<IDevice> devices;
+        try
+        {
+            devices = composition.Build(registry);
+        }
+        catch (Exception ex)
+        {
+            System.Console.WriteLine($"Simulation setup failed: {ex.Message}");
+            return;
+        }
 
-        // PID controller constants
-        double targetAngle = 0.0;
+        var imu = UavDemo.Require<SimImuDevice>(registry, "imu-01");
+        var motorLeft = UavDemo.Require<SimMotorDevice>(registry, "motor-left");
+        var motorRight = UavDemo.Require<SimMotorDevice>(registry, "motor-right");
+        var battery = UavDemo.Require<SimBatteryDevice>(registry, "battery-01");
+
+        var engine = new SimulationEngine(registry, telemetry, new SimulationConfig { TimeStep = timeStep });
+        using var host = new RuntimeHost(engine, new RuntimeHostOptions { Duration = duration });
+
         var pid = new PidController(new PidConfig
         {
             Kp = 2.0,
@@ -80,56 +90,51 @@ internal static class SimulationDemo
             DerivativeMode = DerivativeMode.OnMeasurement
         });
 
-        System.Console.WriteLine("Starting simulation...");
-        System.Console.WriteLine($"Time step: {timeStep.TotalMilliseconds}ms");
-        System.Console.WriteLine($"Target angle: {targetAngle} rad");
-        System.Console.WriteLine();
-
         // The simulation is device-scoped (no global physics engine), so the plant that
         // connects motor torque back to vehicle attitude is expressed here as a simple
         // first-order angular-rate response on the IMU.
         double angularRate = 0.0;
-        double torqueGain = 5.0;    // rad/s^2 per unit of differential throttle
-        double damping = 0.5;       // rad/s per rad/s of angular rate
+        const double torqueGain = 5.0;  // rad/s^2 per unit of differential throttle
+        const double damping = 0.5;     // rad/s per rad/s of angular rate
+        double deltaSeconds = timeStep.TotalSeconds;
 
-        engine.Run(duration, currentTime =>
+        System.Console.WriteLine("Starting simulation...");
+        System.Console.WriteLine($"Time step: {timeStep.TotalMilliseconds}ms");
+        System.Console.WriteLine("Target angle: 0 rad");
+        System.Console.WriteLine();
+
+        ImuData finalReading;
+        try
         {
-            var reading = imu.Read();
+            UavDemo.Run(
+                host,
+                pid,
+                motorLeft,
+                motorRight,
+                baseThrottle: 0.5,
+                measureRoll: () => imu.LatestReading.Orientation.X,
+                afterControl: correction =>
+                {
+                    angularRate += (torqueGain * correction - damping * angularRate) * deltaSeconds;
+                    imu.SetAngularVelocity(new Vector3(angularRate, 0.0, 0.0));
+                },
+                describeStatus: () =>
+                {
+                    var b = battery.LatestReading;
+                    return $"RPM L={motorLeft.CurrentRpm,7:F0} R={motorRight.CurrentRpm,7:F0} | " +
+                        $"V={b.Voltage,5:F2} SoC={b.ChargeFraction,4:P1}";
+                });
 
-            // PID control on roll axis (X orientation)
-            double correction = pid.Step(targetAngle, reading.Orientation.X, timeStep.TotalSeconds);
-            double error = targetAngle - reading.Orientation.X;
-
-            // Distribute correction to motors
-            double baseThrottle = 0.5;
-            double leftThrottle = Math.Clamp(baseThrottle + correction, 0.0, 1.0);
-            double rightThrottle = Math.Clamp(baseThrottle - correction, 0.0, 1.0);
-
-            motorLeft.SetThrottle(leftThrottle);
-            motorRight.SetThrottle(rightThrottle);
-
-            // Plant: apply angular acceleration from the differential torque, with damping,
-            // and feed the resulting rate back to the IMU so the loop is genuinely closed.
-            angularRate += (torqueGain * correction - damping * angularRate) * timeStep.TotalSeconds;
-            imu.SetAngularVelocity(new Vector3(angularRate, 0.0, 0.0));
-
-            // Print status every 500ms
-            if (currentTime.TotalMilliseconds % 500 < timeStep.TotalMilliseconds)
-            {
-                var b = battery.Read();
-                System.Console.WriteLine(
-                    $"[{currentTime.TotalSeconds,6:F2}s] " +
-                    $"Roll={reading.Orientation.X,8:F4} rad | " +
-                    $"Error={error,8:F4} | " +
-                    $"L={leftThrottle,5:F3} R={rightThrottle,5:F3} | " +
-                    $"RPM L={motorLeft.CurrentRpm,7:F0} R={motorRight.CurrentRpm,7:F0} | " +
-                    $"V={b.Voltage,5:F2} SoC={b.ChargeFraction,4:P1}");
-            }
-        });
+            finalReading = imu.LatestReading;
+        }
+        finally
+        {
+            UavDemo.DisposeAll(devices);
+        }
 
         System.Console.WriteLine();
         System.Console.WriteLine("=== Simulation Complete ===");
-        System.Console.WriteLine($"Final orientation: {imu.Read().Orientation}");
-        System.Console.WriteLine($"Steps executed: {engine.StepCount}");
+        System.Console.WriteLine($"Final orientation: {finalReading.Orientation}");
+        System.Console.WriteLine($"Steps executed: {host.StepCount}");
     }
 }

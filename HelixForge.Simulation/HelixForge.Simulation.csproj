@@ -12,8 +12,9 @@
     <PackageLicenseFile>LICENSE</PackageLicenseFile>
     <PackageTags>HelixForge;Simulation;Robotics;UAV;Deterministic;dotnet-library</PackageTags>
     <PackageReleaseNotes>
-      - Telemetry now uses each sensor's latest reading instead of reading sensors a second time every step
-      - Removed an unused simulation-level random seed setting; determinism remains configured per device
+      - The simulation engine now runs through the shared runtime loop and updates each device at its own configured rate
+      - Simulated motors arm on initialization and reject throttle commands while disarmed
+      - A simulation step remains fully deterministic and allocates nothing when telemetry is disabled
     </PackageReleaseNotes>
     <PackageProjectUrl>https://github.com/teklot/HelixForge</PackageProjectUrl>
     <RepositoryUrl>https://github.com/teklot/HelixForge.git</RepositoryUrl>

@@ -10,14 +10,19 @@ public class SimulationEngineBenchmark
 {
     private SimulationEngine _engine = null!;
     private SimulationEngine _engineWithTelemetry = null!;
+    private SimulationEngine _engineMultiRate = null!;
     private DeviceRegistry _registry = null!;
 
     [GlobalSetup]
     public void Setup()
     {
         _registry = new DeviceRegistry();
-        _registry.Register(new SimImuDevice("imu-01", new ImuSimConfig()));
-        _registry.Register(new SimMotorDevice("motor-01", new MotorSimConfig()));
+        var imu = new SimImuDevice("imu-01", new ImuSimConfig());
+        var motor = new SimMotorDevice("motor-01", new MotorSimConfig());
+        _registry.Register(imu);
+        _registry.Register(motor);
+        imu.Initialize();
+        motor.Initialize();
 
         var config = new SimulationConfig
         {
@@ -29,6 +34,13 @@ public class SimulationEngineBenchmark
         var telemetry = new TelemetryBus();
         telemetry.AddSink(new DelegateSink(_ => { }));
         _engineWithTelemetry = new SimulationEngine(_registry, telemetry, config);
+
+        var multiRateConfig = new SimulationConfig
+        {
+            TimeStep = TimeSpan.FromMilliseconds(0.01)
+        };
+        multiRateConfig.SetDeviceUpdateInterval("motor-01", TimeSpan.FromMilliseconds(0.05));
+        _engineMultiRate = new SimulationEngine(_registry, null, multiRateConfig);
     }
 
     [Benchmark]
@@ -50,5 +62,20 @@ public class SimulationEngineBenchmark
     public void StepWithTelemetry()
     {
         _engineWithTelemetry.Step();
+    }
+
+    [Benchmark]
+    public void StepMultiRate()
+    {
+        _engineMultiRate.Step();
+    }
+
+    [Benchmark]
+    public void Run1000StepsMultiRate()
+    {
+        for (int i = 0; i < 1000; i++)
+        {
+            _engineMultiRate.Step();
+        }
     }
 }

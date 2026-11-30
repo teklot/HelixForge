@@ -25,6 +25,10 @@ public class ControlIntegrationTests
         registry.Register(motorL);
         registry.Register(motorR);
 
+        imu.Initialize();
+        motorL.Initialize();
+        motorR.Initialize();
+
         var engine = new SimulationEngine(registry, null,
             new SimulationConfig { TimeStep = TimeSpan.FromMilliseconds(10) });
 
@@ -39,13 +43,24 @@ public class ControlIntegrationTests
             DerivativeMode = DerivativeMode.OnMeasurement
         });
 
+        double angularRate = 0.0;
+        const double torqueGain = 5.0;
+        const double damping = 0.5;
+
         engine.Run(TimeSpan.FromSeconds(5), _ =>
         {
             var reading = imu.Read();
             double correction = pid.Step(setpoint: 0.0, measurement: reading.Orientation.X, dt: 0.01);
 
-            motorL.SetThrottle(Math.Clamp(0.5 + correction, 0.0, 1.0));
-            motorR.SetThrottle(Math.Clamp(0.5 - correction, 0.0, 1.0));
+            double left = Math.Clamp(0.5 + correction, 0.0, 1.0);
+            double right = Math.Clamp(0.5 - correction, 0.0, 1.0);
+            motorL.SetThrottle(left);
+            motorR.SetThrottle(right);
+
+            // Closed-loop plant: differential thrust produces roll acceleration, which
+            // feeds back into the simulated gyro so the controller has something to act on.
+            angularRate += (torqueGain * ((left - right) * 0.5) - damping * angularRate) * 0.01;
+            imu.SetAngularVelocity(new Vector3(angularRate, 0.0, 0.0));
         });
 
         var finalReading = imu.Read();

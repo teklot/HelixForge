@@ -6,7 +6,7 @@ namespace HelixForge.Simulation;
 /// Simulated differential-drive vehicle integrating a kinematic odometry pose
 /// from configured wheel speeds and track width.
 /// </summary>
-public sealed class SimDifferentialDriveDevice : IDifferentialDriveDevice
+public sealed class SimDifferentialDriveDevice : IDifferentialDriveDevice, ITickable
 {
     private readonly DifferentialDriveSimConfig _config;
     private readonly Random _random;

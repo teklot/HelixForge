@@ -1,7 +1,10 @@
 using System;
-using System.Threading;
+using System.Collections.Generic;
+using HelixForge;
 using HelixForge.Control;
+using HelixForge.Hardware;
 using HelixForge.Hardware.Drivers;
+using HelixForge.Runtime;
 using HelixForge.Telemetry;
 
 namespace HelixForge.Demo;
@@ -15,22 +18,44 @@ internal static class HardwareDemo
     /// Runs the hardware-mode stabilization demo.
     /// </summary>
     /// <param name="telemetry">Telemetry bus for observation output.</param>
-    /// <param name="timeStep">Simulation time step.</param>
+    /// <param name="timeStep">Control-loop time step.</param>
     /// <param name="duration">Total demo duration.</param>
     public static void Run(TelemetryBus telemetry, TimeSpan timeStep, TimeSpan duration)
     {
         System.Console.WriteLine("Initializing hardware devices...");
         System.Console.WriteLine();
 
-        using var imu = new Bmi160ImuDevice("imu-01", 1, 0x68);
-        using var motorLeft = new PwmMotorDevice("motor-left", 0, 0);
-        using var motorRight = new PwmMotorDevice("motor-right", 0, 1);
+        var registry = new DeviceRegistry();
+        var composition = new DeviceComposition(ExecutionMode.Real);
 
+        composition.AddHardwareOnly(new DelegateDeviceFactory(
+            "imu-01",
+            () => new Bmi160ImuDevice(
+                "imu-01",
+                busId: 1,
+                deviceAddress: 0x68,
+                retryPolicy: new RetryPolicy(maxAttempts: 3, delay: TimeSpan.FromMilliseconds(20)))));
+
+        composition.AddHardwareOnly(new DelegateDeviceFactory(
+            "motor-left",
+            () => new PwmMotorDevice("motor-left", chip: 0, channel: 0)
+            {
+                CommandTimeout = TimeSpan.FromMilliseconds(250),
+                MaxThrottleSlewRate = 4.0
+            }));
+
+        composition.AddHardwareOnly(new DelegateDeviceFactory(
+            "motor-right",
+            () => new PwmMotorDevice("motor-right", chip: 0, channel: 1)
+            {
+                CommandTimeout = TimeSpan.FromMilliseconds(250),
+                MaxThrottleSlewRate = 4.0
+            }));
+
+        IReadOnlyList<IDevice> devices;
         try
         {
-            imu.Initialize();
-            motorLeft.Initialize();
-            motorRight.Initialize();
+            devices = composition.Build(registry);
         }
         catch (Exception ex)
         {
@@ -39,13 +64,28 @@ internal static class HardwareDemo
             return;
         }
 
-        System.Console.WriteLine("Hardware initialized. Reading sensors...");
-        System.Console.WriteLine();
+        var imu = UavDemo.Require<Bmi160ImuDevice>(registry, "imu-01");
+        var motorLeft = UavDemo.Require<PwmMotorDevice>(registry, "motor-left");
+        var motorRight = UavDemo.Require<PwmMotorDevice>(registry, "motor-right");
 
-        int stepCount = 0;
+        var backendOptions = new HardwareRuntimeOptions
+        {
+            TimeStep = timeStep,
+            ErrorPolicy = DeviceErrorPolicy.IsolateAndContinue
+        };
+        backendOptions.SetDeviceUpdateInterval("motor-left", TimeSpan.FromMilliseconds(20));
+        backendOptions.SetDeviceUpdateInterval("motor-right", TimeSpan.FromMilliseconds(20));
+
+        var backend = new HardwareRuntimeBackend(registry, telemetry, backendOptions);
+        using var host = new RuntimeHost(backend, new RuntimeHostOptions
+        {
+            Duration = duration,
+            PaceWithWallClock = true,
+            ErrorPolicy = DeviceErrorPolicy.IsolateAndContinue
+        });
 
         // Real-hardware gap closure: the IMU exposes raw accel/gyro, not orientation.
-        // A complementary filter turns those into a usable Roll/Pitch/Yaw estimate.
+        // A complementary filter turns those into a usable roll/pitch/yaw estimate.
         var attitude = new ComplementaryFilter(new ComplementaryFilterConfig { Alpha = 0.98 });
         var pid = new PidController(new PidConfig
         {
@@ -58,38 +98,38 @@ internal static class HardwareDemo
             DerivativeMode = DerivativeMode.OnMeasurement
         });
 
-        for (var currentTime = TimeSpan.Zero; currentTime < duration; currentTime += timeStep)
+        System.Console.WriteLine("Hardware initialized. Reading sensors...");
+        System.Console.WriteLine();
+
+        try
         {
-            imu.Update(timeStep);
-            var reading = imu.Read();
-
-            // Fuse accel + gyro into a roll estimate, then regulate roll to level.
-            attitude.Update(timeStep, reading.AngularVelocity, reading.Acceleration);
-            double correction = pid.Step(setpoint: 0.0, measurement: attitude.Orientation.X, timeStep.TotalSeconds);
-            double baseThrottle = 0.3;
-
-            double leftThrottle = Math.Clamp(baseThrottle + correction, 0.0, 1.0);
-            double rightThrottle = Math.Clamp(baseThrottle - correction, 0.0, 1.0);
-
-            motorLeft.SetThrottle(leftThrottle);
-            motorRight.SetThrottle(rightThrottle);
-
-            if (currentTime.TotalMilliseconds % 500 < timeStep.TotalMilliseconds)
-            {
-                System.Console.WriteLine(
-                    $"[{currentTime.TotalSeconds,6:F2}s] " +
-                    $"Roll={attitude.Orientation.X,6:F2} rad | " +
-                    $"Accel=({reading.Acceleration.X,6:F2},{reading.Acceleration.Y,6:F2},{reading.Acceleration.Z,6:F2}) m/s² | " +
-                    $"Gyro=({reading.AngularVelocity.X,6:F2},{reading.AngularVelocity.Y,6:F2},{reading.AngularVelocity.Z,6:F2}) rad/s | " +
-                    $"L={leftThrottle,4:F2} R={rightThrottle,4:F2}");
-            }
-
-            stepCount++;
-            Thread.Sleep(timeStep);
+            UavDemo.Run(
+                host,
+                pid,
+                motorLeft,
+                motorRight,
+                baseThrottle: 0.3,
+                measureRoll: () =>
+                {
+                    var reading = imu.LatestReading;
+                    attitude.Update(timeStep, reading.AngularVelocity, reading.Acceleration);
+                    return attitude.Orientation.X;
+                },
+                afterControl: _ => { },
+                describeStatus: () =>
+                {
+                    var reading = imu.LatestReading;
+                    return $"Accel=({reading.Acceleration.X,6:F2},{reading.Acceleration.Y,6:F2},{reading.Acceleration.Z,6:F2}) m/s² | " +
+                        $"Gyro=({reading.AngularVelocity.X,6:F2},{reading.AngularVelocity.Y,6:F2},{reading.AngularVelocity.Z,6:F2}) rad/s";
+                });
+        }
+        finally
+        {
+            UavDemo.DisposeAll(devices);
         }
 
         System.Console.WriteLine();
         System.Console.WriteLine("=== Hardware Demo Complete ===");
-        System.Console.WriteLine($"Steps executed: {stepCount}");
+        System.Console.WriteLine($"Steps executed: {host.StepCount}");
     }
 }

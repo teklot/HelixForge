@@ -5,7 +5,7 @@ namespace HelixForge.Simulation;
 /// <summary>
 /// Simulated servo actuator with configurable angle limits and slew-rate dynamics.
 /// </summary>
-public sealed class SimServoDevice : IServoDevice
+public sealed class SimServoDevice : IServoDevice, ITickable
 {
     private readonly ServoSimConfig _config;
     private double _currentAngle;

@@ -12,9 +12,10 @@
     <PackageLicenseFile>LICENSE</PackageLicenseFile>
     <PackageTags>HelixForge;Hardware;Robotics;UAV;IMU;GPS;PWM;I2C;SPI;dotnet-library</PackageTags>
     <PackageReleaseNotes>
-      - NMEA GPS parsing now reports the actual fix quality and derives north/east velocity from speed and course over ground
-      - PWM motors now disarm and stop the channel when disposed, and resetting after disposal is safe
-      - DShot motors can be reset after disposal without sending a frame
+      - Motor drivers now arm on startup, disarm on shutdown, and reject throttle commands while disarmed
+      - Added an optional command watchdog that disarms a motor when commands stop arriving, plus a configurable throttle slew-rate limit
+      - Drivers can report health, retry transient reads, and run a self-test; an I2C helper scans an address range for responding devices
+      - GPS and IMU timestamps now come from an injectable clock, so timing behavior is deterministic in tests
     </PackageReleaseNotes>
     <PackageProjectUrl>https://github.com/teklot/HelixForge</PackageProjectUrl>
     <RepositoryUrl>https://github.com/teklot/HelixForge.git</RepositoryUrl>

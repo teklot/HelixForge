@@ -1,5 +1,4 @@
 using System;
-using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -11,7 +10,7 @@ namespace HelixForge.Hardware.Drivers;
 /// Real GPS device driver that parses NMEA 0183 sentences over a serial transport.
 /// Supports $--GGA and $--RMC sentences for position, altitude, and velocity.
 /// </summary>
-public sealed partial class NmeaGpsDevice : IGpsDevice
+public sealed partial class NmeaGpsDevice : IGpsDevice, IDeviceHealth
 {
     private const int MaxPendingLength = 4096;
 
@@ -23,9 +22,13 @@ public sealed partial class NmeaGpsDevice : IGpsDevice
 
     private readonly string _portName = string.Empty;
     private readonly int _baudRate;
-    private readonly Stopwatch _stopwatch = new Stopwatch();
+    private readonly IClock _clock;
+    private readonly DeviceHealthTracker _health;
+    private readonly RetryRunner _retry;
+    private readonly Action _readCore;
     private ISerialTransport? _transport;
     private string _pending = string.Empty;
+    private TimeSpan _startTime;
     private GpsData _latestReading;
 
     /// <inheritdoc />
@@ -37,25 +40,53 @@ public sealed partial class NmeaGpsDevice : IGpsDevice
     /// <inheritdoc />
     public GpsData LatestReading => _latestReading;
 
+    /// <inheritdoc />
+    public DeviceHealthSnapshot Health => _health.Snapshot;
+
     /// <summary>Creates a new NMEA GPS device on a physical serial port.</summary>
     /// <param name="deviceId">Unique device identifier.</param>
     /// <param name="portName">Serial port name (e.g., "COM3" or "/dev/ttyAMA0").</param>
     /// <param name="baudRate">Baud rate (typically 9600 or 115200).</param>
-    public NmeaGpsDevice(string deviceId, string portName, int baudRate)
+    /// <param name="clock">Optional clock used for timestamps and health.</param>
+    /// <param name="retryPolicy">Optional retry policy applied to reads.</param>
+    /// <param name="delay">Optional delay strategy used between retries.</param>
+    public NmeaGpsDevice(
+        string deviceId,
+        string portName,
+        int baudRate,
+        IClock? clock = null,
+        RetryPolicy? retryPolicy = null,
+        IDelayStrategy? delay = null)
     {
         DeviceId = deviceId;
         _portName = portName;
         _baudRate = baudRate;
+        _clock = clock ?? new StopwatchClock();
+        _health = new DeviceHealthTracker(deviceId, _clock);
+        _retry = new RetryRunner(retryPolicy ?? new RetryPolicy(), delay, (_, _) => _health.RecordRetry());
+        _readCore = ReadCore;
         _latestReading = GpsData.Empty;
     }
 
     /// <summary>Creates a new NMEA GPS device on a supplied serial transport.</summary>
     /// <param name="deviceId">Unique device identifier.</param>
     /// <param name="transport">Serial transport. The driver takes ownership of it.</param>
-    public NmeaGpsDevice(string deviceId, ISerialTransport transport)
+    /// <param name="clock">Optional clock used for timestamps and health.</param>
+    /// <param name="retryPolicy">Optional retry policy applied to reads.</param>
+    /// <param name="delay">Optional delay strategy used between retries.</param>
+    public NmeaGpsDevice(
+        string deviceId,
+        ISerialTransport transport,
+        IClock? clock = null,
+        RetryPolicy? retryPolicy = null,
+        IDelayStrategy? delay = null)
     {
         DeviceId = deviceId;
         _transport = transport;
+        _clock = clock ?? new StopwatchClock();
+        _health = new DeviceHealthTracker(deviceId, _clock);
+        _retry = new RetryRunner(retryPolicy ?? new RetryPolicy(), delay, (_, _) => _health.RecordRetry());
+        _readCore = ReadCore;
         _latestReading = GpsData.Empty;
     }
 
@@ -65,13 +96,22 @@ public sealed partial class NmeaGpsDevice : IGpsDevice
         if (IsInitialized)
             throw new InvalidOperationException($"Device '{DeviceId}' is already initialized.");
 
-        ISerialTransport transport = _transport ?? (_transport = new SerialPortTransport(_portName, _baudRate));
-        if (!transport.IsOpen)
-            transport.Open();
+        try
+        {
+            ISerialTransport transport = _transport ?? (_transport = new SerialPortTransport(_portName, _baudRate));
+            if (!transport.IsOpen)
+                transport.Open();
 
-        _pending = string.Empty;
-        _stopwatch.Restart();
-        IsInitialized = true;
+            _pending = string.Empty;
+            _startTime = _clock.Elapsed;
+            IsInitialized = true;
+            _health.MarkHealthy();
+        }
+        catch (Exception ex)
+        {
+            _health.MarkFaulted(ex.Message);
+            throw;
+        }
     }
 
     /// <inheritdoc />
@@ -80,10 +120,17 @@ public sealed partial class NmeaGpsDevice : IGpsDevice
         if (!IsInitialized)
             throw new InvalidOperationException($"Device '{DeviceId}' is not initialized.");
 
-        if (_transport != null && _transport.BytesToRead > 0)
-            ProcessIncoming(_transport.ReadAvailable());
-
-        return _latestReading;
+        try
+        {
+            _retry.Execute(_readCore);
+            _health.MarkHealthy();
+            return _latestReading;
+        }
+        catch (Exception ex)
+        {
+            _health.MarkFaulted(ex.Message);
+            throw;
+        }
     }
 
     /// <inheritdoc />
@@ -100,13 +147,33 @@ public sealed partial class NmeaGpsDevice : IGpsDevice
     }
 
     /// <inheritdoc />
+    public bool SelfTest()
+    {
+        try
+        {
+            return IsInitialized && _transport != null && _transport.IsOpen;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <inheritdoc />
     public void Dispose()
     {
-        _stopwatch.Reset();
         _transport?.Dispose();
         _transport = null;
         _pending = string.Empty;
+        _startTime = TimeSpan.Zero;
         IsInitialized = false;
+        _health.Reset();
+    }
+
+    private void ReadCore()
+    {
+        if (_transport != null && _transport.BytesToRead > 0)
+            ProcessIncoming(_transport.ReadAvailable());
     }
 
     private void ProcessIncoming(byte[] bytes)
@@ -155,7 +222,7 @@ public sealed partial class NmeaGpsDevice : IGpsDevice
         double latitude = ConvertNmeaCoordinate(latRaw, parts[3]);
         double longitude = ConvertNmeaCoordinate(lonRaw, parts[5]);
 
-        _latestReading = new GpsData(latitude, longitude, altitude, _latestReading.Velocity, _stopwatch.Elapsed, fixStatus);
+        _latestReading = new GpsData(latitude, longitude, altitude, _latestReading.Velocity, Timestamp, fixStatus);
     }
 
     private void TryParseRmc(string sentence)
@@ -176,8 +243,10 @@ public sealed partial class NmeaGpsDevice : IGpsDevice
 
         var current = _latestReading;
         _latestReading = new GpsData(current.Latitude, current.Longitude, current.Altitude,
-            new Vector3(north, east, current.Velocity.Z), _stopwatch.Elapsed, current.FixStatus);
+            new Vector3(north, east, current.Velocity.Z), Timestamp, current.FixStatus);
     }
+
+    private TimeSpan Timestamp => _clock.Elapsed - _startTime;
 
     private static double ConvertNmeaCoordinate(double raw, string direction)
     {

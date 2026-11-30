@@ -1,6 +1,5 @@
 using System;
 using System.Buffers.Binary;
-using System.Diagnostics;
 using HelixForge.Hardware.Transports;
 
 namespace HelixForge.Hardware.Drivers;
@@ -10,7 +9,7 @@ namespace HelixForge.Hardware.Drivers;
 /// transport. Frames are validated with the UBX Fletcher-8 checksum; invalid or
 /// unrelated frames are discarded.
 /// </summary>
-public sealed class UbxGpsDevice : IGpsDevice
+public sealed class UbxGpsDevice : IGpsDevice, IDeviceHealth
 {
     private const byte Sync1 = 0xB5;
     private const byte Sync2 = 0x62;
@@ -22,10 +21,14 @@ public sealed class UbxGpsDevice : IGpsDevice
 
     private readonly string _portName = string.Empty;
     private readonly int _baudRate;
-    private readonly Stopwatch _stopwatch = new Stopwatch();
+    private readonly IClock _clock;
+    private readonly DeviceHealthTracker _health;
+    private readonly RetryRunner _retry;
+    private readonly Action _readCore;
     private readonly byte[] _buffer = new byte[BufferCapacity];
     private ISerialTransport? _transport;
     private int _bufferCount;
+    private TimeSpan _startTime;
     private GpsData _latestReading;
 
     /// <inheritdoc />
@@ -37,25 +40,53 @@ public sealed class UbxGpsDevice : IGpsDevice
     /// <inheritdoc />
     public GpsData LatestReading => _latestReading;
 
+    /// <inheritdoc />
+    public DeviceHealthSnapshot Health => _health.Snapshot;
+
     /// <summary>Creates a new UBX GPS device on a physical serial port.</summary>
     /// <param name="deviceId">Unique device identifier.</param>
     /// <param name="portName">Serial port name (e.g., "COM3" or "/dev/ttyAMA0").</param>
     /// <param name="baudRate">Baud rate (typically 115200 for UBX).</param>
-    public UbxGpsDevice(string deviceId, string portName, int baudRate = 115200)
+    /// <param name="clock">Optional clock used for timestamps and health.</param>
+    /// <param name="retryPolicy">Optional retry policy applied to reads.</param>
+    /// <param name="delay">Optional delay strategy used between retries.</param>
+    public UbxGpsDevice(
+        string deviceId,
+        string portName,
+        int baudRate = 115200,
+        IClock? clock = null,
+        RetryPolicy? retryPolicy = null,
+        IDelayStrategy? delay = null)
     {
         DeviceId = deviceId;
         _portName = portName;
         _baudRate = baudRate;
+        _clock = clock ?? new StopwatchClock();
+        _health = new DeviceHealthTracker(deviceId, _clock);
+        _retry = new RetryRunner(retryPolicy ?? new RetryPolicy(), delay, (_, _) => _health.RecordRetry());
+        _readCore = ReadCore;
         _latestReading = GpsData.Empty;
     }
 
     /// <summary>Creates a new UBX GPS device on a supplied serial transport.</summary>
     /// <param name="deviceId">Unique device identifier.</param>
     /// <param name="transport">Serial transport. The driver takes ownership of it.</param>
-    public UbxGpsDevice(string deviceId, ISerialTransport transport)
+    /// <param name="clock">Optional clock used for timestamps and health.</param>
+    /// <param name="retryPolicy">Optional retry policy applied to reads.</param>
+    /// <param name="delay">Optional delay strategy used between retries.</param>
+    public UbxGpsDevice(
+        string deviceId,
+        ISerialTransport transport,
+        IClock? clock = null,
+        RetryPolicy? retryPolicy = null,
+        IDelayStrategy? delay = null)
     {
         DeviceId = deviceId;
         _transport = transport;
+        _clock = clock ?? new StopwatchClock();
+        _health = new DeviceHealthTracker(deviceId, _clock);
+        _retry = new RetryRunner(retryPolicy ?? new RetryPolicy(), delay, (_, _) => _health.RecordRetry());
+        _readCore = ReadCore;
         _latestReading = GpsData.Empty;
     }
 
@@ -65,13 +96,22 @@ public sealed class UbxGpsDevice : IGpsDevice
         if (IsInitialized)
             throw new InvalidOperationException($"Device '{DeviceId}' is already initialized.");
 
-        ISerialTransport transport = _transport ?? (_transport = new SerialPortTransport(_portName, _baudRate));
-        if (!transport.IsOpen)
-            transport.Open();
+        try
+        {
+            ISerialTransport transport = _transport ?? (_transport = new SerialPortTransport(_portName, _baudRate));
+            if (!transport.IsOpen)
+                transport.Open();
 
-        _bufferCount = 0;
-        _stopwatch.Restart();
-        IsInitialized = true;
+            _bufferCount = 0;
+            _startTime = _clock.Elapsed;
+            IsInitialized = true;
+            _health.MarkHealthy();
+        }
+        catch (Exception ex)
+        {
+            _health.MarkFaulted(ex.Message);
+            throw;
+        }
     }
 
     /// <inheritdoc />
@@ -80,13 +120,17 @@ public sealed class UbxGpsDevice : IGpsDevice
         if (!IsInitialized)
             throw new InvalidOperationException($"Device '{DeviceId}' is not initialized.");
 
-        if (_transport != null && _transport.BytesToRead > 0)
+        try
         {
-            Append(_transport.ReadAvailable());
-            ProcessBuffer();
+            _retry.Execute(_readCore);
+            _health.MarkHealthy();
+            return _latestReading;
         }
-
-        return _latestReading;
+        catch (Exception ex)
+        {
+            _health.MarkFaulted(ex.Message);
+            throw;
+        }
     }
 
     /// <inheritdoc />
@@ -103,13 +147,36 @@ public sealed class UbxGpsDevice : IGpsDevice
     }
 
     /// <inheritdoc />
+    public bool SelfTest()
+    {
+        try
+        {
+            return IsInitialized && _transport != null && _transport.IsOpen;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <inheritdoc />
     public void Dispose()
     {
-        _stopwatch.Reset();
         _transport?.Dispose();
         _transport = null;
         _bufferCount = 0;
+        _startTime = TimeSpan.Zero;
         IsInitialized = false;
+        _health.Reset();
+    }
+
+    private void ReadCore()
+    {
+        if (_transport != null && _transport.BytesToRead > 0)
+        {
+            Append(_transport.ReadAvailable());
+            ProcessBuffer();
+        }
     }
 
     private void Append(byte[] bytes)
@@ -219,9 +286,11 @@ public sealed class UbxGpsDevice : IGpsDevice
             longitude * 1e-7,
             heightMsl / 1000.0,
             velocity,
-            _stopwatch.Elapsed,
+            Timestamp,
             MapFixStatus(fixType));
     }
+
+    private TimeSpan Timestamp => _clock.Elapsed - _startTime;
 
     private static GpsFixStatus MapFixStatus(byte fixType)
     {
