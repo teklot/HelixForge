@@ -12,9 +12,8 @@
     <PackageLicenseFile>LICENSE</PackageLicenseFile>
     <PackageTags>HelixForge;Simulation;Robotics;UAV;Deterministic;dotnet-library</PackageTags>
     <PackageReleaseNotes>
-      - The simulation engine now runs through the shared runtime loop and updates each device at its own configured rate
-      - Simulated motors arm on initialization and reject throttle commands while disarmed
-      - A simulation step remains fully deterministic and allocates nothing when telemetry is disabled
+      - GPS simulation now reports a configurable satellite count, matching the real NMEA/UBX drivers
+      - Simulation remains deterministic and allocates nothing per step when telemetry is disabled
     </PackageReleaseNotes>
     <PackageProjectUrl>https://github.com/teklot/HelixForge</PackageProjectUrl>
     <RepositoryUrl>https://github.com/teklot/HelixForge.git</RepositoryUrl>

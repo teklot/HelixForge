@@ -52,6 +52,7 @@ public static class DeviceTelemetryPublisher
             telemetry.Publish(gps.DeviceId, "longitude", data.Longitude, timestamp);
             telemetry.Publish(gps.DeviceId, "altitude", data.Altitude, timestamp);
             telemetry.Publish(gps.DeviceId, "fix_status", (double)data.FixStatus, timestamp);
+            telemetry.Publish(gps.DeviceId, "satellite_count", data.SatelliteCount, timestamp);
         }
 
         IMagnetometerDevice[] magnetometers = registry.GetAllByType<IMagnetometerDevice>();

@@ -275,6 +275,7 @@ public sealed class UbxGpsDevice : IGpsDevice, IDeviceHealth
         int velocityEast = BinaryPrimitives.ReadInt32LittleEndian(payload.Slice(52, 4));
         int velocityDown = BinaryPrimitives.ReadInt32LittleEndian(payload.Slice(56, 4));
         byte fixType = payload[20];
+        byte satelliteCount = payload[23];
 
         var velocity = new Vector3(
             velocityNorth / 1000.0,
@@ -287,7 +288,8 @@ public sealed class UbxGpsDevice : IGpsDevice, IDeviceHealth
             heightMsl / 1000.0,
             velocity,
             Timestamp,
-            MapFixStatus(fixType));
+            MapFixStatus(fixType),
+            satelliteCount);
     }
 
     private TimeSpan Timestamp => _clock.Elapsed - _startTime;

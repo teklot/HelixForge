@@ -10,6 +10,7 @@
   <Project Path="HelixForge.Hardware/HelixForge.Hardware.csproj" />
   <Project Path="HelixForge.Control/HelixForge.Control.csproj" />
   <Project Path="HelixForge.Instruments/HelixForge.Instruments.csproj" />
+  <Project Path="HelixForge.Testing/HelixForge.Testing.csproj" />
   <Project Path="HelixForge.Tests/HelixForge.Tests.csproj" />
   <Project Path="HelixForge.Benchmark/HelixForge.Benchmark.csproj" />
   <Project Path="HelixForge.Demo/HelixForge.Demo.csproj" />

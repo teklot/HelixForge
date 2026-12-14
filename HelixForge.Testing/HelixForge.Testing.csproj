@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
+    <RootNamespace>HelixForge.Testing</RootNamespace>
+    <GenerateDocumentationFile>True</GenerateDocumentationFile>
+    <Title>HelixForge.Testing</Title>
+    <Authors>TekLot,$(AssemblyName)</Authors>
+    <Description>Reusable in-memory transport, device, runtime, and instrument fakes for testing HelixForge applications without hardware.</Description>
+    <Copyright>Copyright © 2026 TekLot</Copyright>
+    <PackageId>HelixForge.Testing</PackageId>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageLicenseFile>LICENSE</PackageLicenseFile>
+    <PackageTags>HelixForge;Testing;Fakes;I2C;SPI;Serial;PWM;DShot;dotnet-library</PackageTags>
+    <PackageReleaseNotes>
+      - New package: reusable in-memory I2C, SPI, serial, PWM, DShot, device, runtime-backend, and instrument fakes extracted from the test project
+      - Fakes support pre-seeded register maps and configurable chip-ID registers
+    </PackageReleaseNotes>
+    <PackageProjectUrl>https://github.com/teklot/HelixForge</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/teklot/HelixForge.git</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\HelixForge\HelixForge.csproj" />
+    <ProjectReference Include="..\HelixForge.Hardware\HelixForge.Hardware.csproj" />
+    <ProjectReference Include="..\HelixForge.Instruments\HelixForge.Instruments.csproj" />
+  </ItemGroup>
+
+</Project>

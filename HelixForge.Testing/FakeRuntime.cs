@@ -1,11 +1,10 @@
 using System;
-using HelixForge;
 using HelixForge.Runtime;
 
-namespace HelixForge.Tests.Runtime;
+namespace HelixForge.Testing;
 
 /// <summary>
-/// Configurable device used by composition and runtime tests.
+/// Configurable <see cref="IDevice"/> used by composition and runtime tests.
 /// </summary>
 public sealed class FakeDevice : IDevice
 {
@@ -14,6 +13,13 @@ public sealed class FakeDevice : IDevice
     private readonly bool _throwOnInitialize;
     private bool _initialized;
 
+    /// <summary>
+    /// Creates a fake device.
+    /// </summary>
+    /// <param name="deviceId">Unique device identifier.</param>
+    /// <param name="onInitialize">Optional callback invoked during <see cref="Initialize"/>.</param>
+    /// <param name="onDispose">Optional callback invoked during <see cref="Dispose"/>.</param>
+    /// <param name="throwOnInitialize">When true, <see cref="Initialize"/> throws after invoking the callback.</param>
     public FakeDevice(
         string deviceId,
         Action? onInitialize = null,
@@ -26,16 +32,22 @@ public sealed class FakeDevice : IDevice
         _throwOnInitialize = throwOnInitialize;
     }
 
+    /// <inheritdoc />
     public string DeviceId { get; }
 
+    /// <inheritdoc />
     public bool IsInitialized => _initialized;
 
+    /// <summary>Gets the number of times <see cref="Initialize"/> was called.</summary>
     public int InitializeCount { get; private set; }
 
+    /// <summary>Gets the number of times <see cref="Dispose"/> was called.</summary>
     public int DisposeCount { get; private set; }
 
+    /// <summary>Gets the number of times <see cref="Reset"/> was called.</summary>
     public int ResetCount { get; private set; }
 
+    /// <inheritdoc />
     public void Initialize()
     {
         InitializeCount++;
@@ -47,11 +59,13 @@ public sealed class FakeDevice : IDevice
         _initialized = true;
     }
 
+    /// <inheritdoc />
     public void Reset()
     {
         ResetCount++;
     }
 
+    /// <inheritdoc />
     public void Dispose()
     {
         DisposeCount++;
@@ -67,27 +81,39 @@ public sealed class RecordingTickable : IDevice, ITickable
 {
     private readonly bool _throwOnUpdate;
 
+    /// <summary>
+    /// Creates a recording tickable device.
+    /// </summary>
+    /// <param name="deviceId">Unique device identifier.</param>
+    /// <param name="throwOnUpdate">When true, <see cref="Update"/> throws.</param>
     public RecordingTickable(string deviceId, bool throwOnUpdate = false)
     {
         DeviceId = deviceId;
         _throwOnUpdate = throwOnUpdate;
     }
 
+    /// <inheritdoc />
     public string DeviceId { get; }
 
+    /// <inheritdoc />
     public bool IsInitialized { get; private set; }
 
+    /// <summary>Gets the number of update calls.</summary>
     public int UpdateCount { get; private set; }
 
+    /// <summary>Gets the delta passed to the most recent update.</summary>
     public TimeSpan LastDelta { get; private set; }
 
+    /// <summary>Gets the accumulated update time.</summary>
     public TimeSpan TotalTime { get; private set; }
 
+    /// <inheritdoc />
     public void Initialize()
     {
         IsInitialized = true;
     }
 
+    /// <inheritdoc />
     public void Reset()
     {
         UpdateCount = 0;
@@ -95,6 +121,7 @@ public sealed class RecordingTickable : IDevice, ITickable
         TotalTime = TimeSpan.Zero;
     }
 
+    /// <inheritdoc />
     public void Update(TimeSpan deltaTime)
     {
         if (_throwOnUpdate)
@@ -105,6 +132,7 @@ public sealed class RecordingTickable : IDevice, ITickable
         TotalTime += deltaTime;
     }
 
+    /// <inheritdoc />
     public void Dispose()
     {
         IsInitialized = false;
@@ -118,6 +146,11 @@ public sealed class FakeBackend : IRuntimeBackend
 {
     private readonly Action<TimeSpan>? _onStep;
 
+    /// <summary>
+    /// Creates a fake runtime backend.
+    /// </summary>
+    /// <param name="timeStep">Fixed time step. Must be positive.</param>
+    /// <param name="onStep">Optional callback invoked before each step advances time.</param>
     public FakeBackend(TimeSpan timeStep, Action<TimeSpan>? onStep = null)
     {
         if (timeStep <= TimeSpan.Zero)
@@ -127,14 +160,19 @@ public sealed class FakeBackend : IRuntimeBackend
         _onStep = onStep;
     }
 
+    /// <inheritdoc />
     public TimeSpan CurrentTime { get; private set; }
 
+    /// <inheritdoc />
     public TimeSpan TimeStep { get; }
 
+    /// <inheritdoc />
     public int StepCount { get; private set; }
 
+    /// <summary>Gets the number of times <see cref="Reset"/> was called.</summary>
     public int ResetCount { get; private set; }
 
+    /// <inheritdoc />
     public void Step(TimeSpan deltaTime)
     {
         _onStep?.Invoke(deltaTime);
@@ -142,6 +180,7 @@ public sealed class FakeBackend : IRuntimeBackend
         StepCount++;
     }
 
+    /// <inheritdoc />
     public void Reset()
     {
         CurrentTime = TimeSpan.Zero;

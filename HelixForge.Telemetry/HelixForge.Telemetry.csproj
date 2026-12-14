@@ -12,7 +12,10 @@
     <PackageLicenseFile>LICENSE</PackageLicenseFile>
     <PackageTags>HelixForge;Telemetry;Observability;Robotics;dotnet-library</PackageTags>
     <PackageReleaseNotes>
-      - No telemetry API changes in this release; publishing remains a one-way side channel that cannot affect simulation or device behavior
+      - Added an in-process read side to `TelemetryBus`: `TryGetLatest`/`TryGetLatestScalar`/`TryGetLatestVector` and `GetLatestSnapshot`
+      - Added typed live subscriptions (`Subscribe`/`SubscribeScalar`/`SubscribeVector`) with wildcard device/metric filters
+      - Added per-sink failure statistics (`GetSinkStats`), subscription handles, and thread-safe registration
+      - Publishing remains a one-way side channel that cannot affect simulation or device behavior
     </PackageReleaseNotes>
     <PackageProjectUrl>https://github.com/teklot/HelixForge</PackageProjectUrl>
     <RepositoryUrl>https://github.com/teklot/HelixForge.git</RepositoryUrl>

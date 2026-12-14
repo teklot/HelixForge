@@ -12,10 +12,10 @@
     <PackageLicenseFile>LICENSE</PackageLicenseFile>
     <PackageTags>HelixForge;Hardware;Robotics;UAV;IMU;GPS;PWM;I2C;SPI;dotnet-library</PackageTags>
     <PackageReleaseNotes>
-      - Motor drivers now arm on startup, disarm on shutdown, and reject throttle commands while disarmed
-      - Added an optional command watchdog that disarms a motor when commands stop arriving, plus a configurable throttle slew-rate limit
-      - Drivers can report health, retry transient reads, and run a self-test; an I2C helper scans an address range for responding devices
-      - GPS and IMU timestamps now come from an injectable clock, so timing behavior is deterministic in tests
+      - Added BME280/BMP280 barometer and INA219 battery-monitor drivers over the existing I2C seam
+      - Added PCA9685 16-channel PWM controller plus a shared-controller servo device with slew limiting
+      - NMEA and UBX GPS drivers now surface satellite count, and NMEA checksums are validated
+      - New drivers expose health, retry, and self-test like the existing hardware drivers
     </PackageReleaseNotes>
     <PackageProjectUrl>https://github.com/teklot/HelixForge</PackageProjectUrl>
     <RepositoryUrl>https://github.com/teklot/HelixForge.git</RepositoryUrl>

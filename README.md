@@ -56,6 +56,8 @@ HelixForge is a shared abstraction layer for hardware on .NET — **the vocabula
   - [`BufferedSink`](#bufferedsink)
 - [Instruments (SCPI Wire Seam)](#instruments-scpi-wire-seam)
   - [`SimScpiInstrument`](#simscpiinstrument)
+  - [`ScpiInstrument`](#scpiinstrument)
+  - [`RigolDp832PowerSupply`](#rigoldp832powersupply)
   - [`IOscilloscopeDevice`](#ioscilloscopedevice)
   - [`IDaqDevice`](#idaqdevice)
   - [`IPlcDevice`](#iplcdevice)
@@ -66,8 +68,12 @@ HelixForge is a shared abstraction layer for hardware on .NET — **the vocabula
   - [`Bmi160SpiImuDevice`](#bmi160spiimudevice)
   - [`NmeaGpsDevice`](#nmeagpsdevice)
   - [`UbxGpsDevice`](#ubxgpsdevice)
+  - [`Bme280BarometerDevice`](#bme280barometerdevice)
+  - [`Ina219BatteryMonitor`](#ina219batterymonitor)
+  - [`Pca9685Controller` / `Pca9685ServoDevice`](#pca9685controller--pca9685servodevice)
   - [`PwmMotorDevice`](#pwmmotordevice)
   - [`DShotMotorDevice` / `DShotCodec`](#dshotmotordevice--dshotcodec)
+- [Testing Fakes](#testing-fakes)
 - [Supported Frameworks](#supported-frameworks)
 
 ## The Problem
@@ -282,9 +288,10 @@ The delegate sink pattern remains available for consumer-owned backends; HelixFo
 | **HelixForge** | Core abstractions: `IDevice`, `ISensor`, `ITickable`, `IActuator`, `IImuDevice`, `IGpsDevice`, `IMagnetometerDevice`, `IBarometerDevice`, `IMotorDevice`, `IServoDevice`, `IBatteryDevice`, `IDifferentialDriveDevice`, `Vector3`, `ImuData`, `GpsData`, `MagData`, `BarometerData`, `BatteryData`, `Pose2D`, `GpsFixStatus`, `DeviceRegistry`, `ITelemetryPublisher`, `IClock`, `IDeviceHealth`, `DeviceComposition`, `RuntimeHost` |
 | **HelixForge.Simulation** | Deterministic simulation engine: `SimulationEngine` with multi-rate scheduling, `SimImuDevice`, `SimMotorDevice`, `SimServoDevice`, `SimGpsDevice`, `SimMagDevice`, `SimBarometerDevice`, `SimBatteryDevice`, `SimDifferentialDriveDevice`, `MotorMixer`, `SimulationConfig`, configurable noise, drift, dropout, and environment models |
 | **HelixForge.Control** | Control library: `PidController`, `ComplementaryFilter`, `MadgwickFilter`, `ScalarKalmanFilter`, `TrapezoidalProfile`, `Quaternion` — allocation-free control logic for any backend |
-| **HelixForge.Telemetry** | Telemetry bus and sinks: `TelemetryBus`, `TelemetryEvent`, `ConsoleSink`, `DelegateSink`, `CsvSink`, `BufferedSink`, `TelemetryDropPolicy`, `ITelemetrySink` |
-| **HelixForge.Hardware** | Real hardware device drivers: BMI160 IMU (I2C/SPI), NMEA and UBX GPS (UART), PWM and DShot motor ESCs — each behind a small transport seam (`II2cBus`, `ISpiBus`, `ISerialTransport`, `IPwmChannel`, `IDShotTransport`) for hardware-free unit testing. Motors support arm/disarm, command watchdogs, and slew limiting; drivers expose health and retry through `IDeviceHealth` |
-| **HelixForge.Instruments** | Instrument & industrial device models: `SimOscilloscopeDevice`, `SimDaqDevice`, `SimPlcDevice`, `SimBenchPsuDevice`, `SimBatteryCyclerDevice` — deterministic sims with a standalone SCPI wire seam (`SimScpiInstrument`, IEEE-488.2 block framing) |
+| **HelixForge.Telemetry** | Telemetry bus and sinks: `TelemetryBus` with latest-value snapshots and typed subscriptions, `TelemetryEvent`, `TelemetrySinkStats`, `ITelemetrySubscription`, `ConsoleSink`, `DelegateSink`, `CsvSink`, `BufferedSink`, `TelemetryDropPolicy`, `ITelemetrySink` |
+| **HelixForge.Hardware** | Real hardware device drivers: BMI160 IMU (I2C/SPI), NMEA and UBX GPS (UART, including satellite count), BME280/BMP280 barometer, INA219 battery monitor, PCA9685 servo controller, PWM and DShot motor ESCs — each behind a small transport seam (`II2cBus`, `ISpiBus`, `ISerialTransport`, `IPwmChannel`, `IDShotTransport`) for hardware-free unit testing. Motors support arm/disarm, command watchdogs, and slew limiting; drivers expose health and retry through `IDeviceHealth` |
+| **HelixForge.Instruments** | Instrument & industrial device models: `SimOscilloscopeDevice`, `SimDaqDevice`, `SimPlcDevice`, `SimBenchPsuDevice`, `SimBatteryCyclerDevice` — deterministic sims with a standalone SCPI wire seam (`SimScpiInstrument`, `ScpiInstrument`, IEEE-488.2 block framing). Includes the `RigolDp832PowerSupply` driver over `IInstrumentStreamConnection` |
+| **HelixForge.Testing** | Reusable transport and runtime fakes for hardware-free tests: `FakeI2cBus` / `FakeI2cDevice` (byte- and register-addressed variants), `FakeSpiBus`, `FakeSerialTransport`, `FakePwmChannel`, `FakeDShotTransport`, `FakeDevice`, `RecordingTickable`, `FakeBackend`, `ScriptedInstrumentConnection` |
 
 ## Installation
 
@@ -294,6 +301,7 @@ dotnet add package HelixForge.Simulation
 dotnet add package HelixForge.Control
 dotnet add package HelixForge.Telemetry
 dotnet add package HelixForge.Instruments
+dotnet add package HelixForge.Testing
 ```
 
 ## Quick Start
@@ -650,6 +658,24 @@ bus.Dispose();
 
 Add or remove sinks during setup, before the runtime loop starts; publishing fans out synchronously on the loop thread. Slow sinks belong behind a `BufferedSink`, which moves their work to a background thread without blocking the producer.
 
+`TelemetryBus` also exposes an in-process read side. The latest value for every device/metric pair is cached, and typed subscriptions deliver live events without a sink:
+
+```csharp
+bus.TryGetLatestScalar("imu-01", "orientation.x", out double roll, out TimeSpan stamp);
+bus.TryGetLatestVector("imu-01", "acceleration", out Vector3 accel, out _);
+bus.TryGetLatest("gps-01", "satellite_count", out TelemetryEvent latest);
+TelemetryEvent[] snapshot = bus.GetLatestSnapshot();   // ordered by device, then metric
+
+using ITelemetrySubscription sub =
+    bus.SubscribeScalar(deviceId: null, metricName: "throttle", (value, at) => Console.WriteLine(value));
+using ITelemetrySubscription vectors =
+    bus.SubscribeVector("imu-01", metricName: null, (vector, at) => { /* ... */ });
+using ITelemetrySubscription all =
+    bus.Subscribe(null, null, e => { /* every event */ });
+```
+
+A `null` device ID or metric name is a wildcard. Subscriptions receive live events only; nothing is replayed. Disposing the handle stops delivery and removes it from `SubscriptionCount`. `SinkCount`, `SubscriptionCount`, and `LatestCount` report the current sizes, `GetSinkStats()` returns per-sink failure counts, and `FailedPublishCount` / `LastFailure` aggregate sink and subscription failures without ever aborting `Publish`. Registration, subscription, and latest-value reads are thread-safe; a snapshot is a point-in-time copy, not a transactional one.
+
 ### `CsvSink`
 Persists events as tidy-long CSV: `timestamp_ms,device_id,metric,value`. Vector metrics expand into `.x`, `.y`, and `.z` rows; values use invariant culture and `\n` line endings, and fields are RFC 4180 escaped.
 
@@ -716,6 +742,31 @@ Wire-facing SCPI responder. Reads CRLF-terminated query bytes off an
 IEEE-488.2 definite-length (`#<n>`...) or indefinite (`#0`) framed responses.
 By construction it references no external library types — the wire protocol is the seam.
 
+### `ScpiInstrument`
+Thin device-scoped SCPI helper over `IInstrumentStreamConnection`. It writes
+CRLF-terminated commands, pumps `ReadAvailable` until a complete response line
+arrives, and parses numeric replies with invariant culture. Transport setup,
+timeouts, and reconnect remain the host's responsibility; this is a driver helper,
+not a general SCPI codec.
+
+### `RigolDp832PowerSupply`
+Real bench-power-supply driver for the Rigol DP800 series (`IBenchPowerSupply` +
+`IDeviceHealth`) over `IInstrumentStreamConnection`. `Initialize` sends `*IDN?`,
+`*RST`, disables the output, and programs the current limit plus initial voltage.
+Setpoints are clamped to the configured maxima, and `UpdateClock` polls
+`:MEAS:VOLT?` / `:MEAS:CURR?` while the output is enabled, publishing
+`psu.voltage` and `psu.current`.
+
+```csharp
+using HelixForge.Instruments;
+
+using var psu = new RigolDp832PowerSupply("psu-01", hostProvidedConnection);
+psu.Initialize();
+psu.SetVoltage(12.0);
+psu.SetOutputEnabled(true);
+psu.UpdateClock();
+```
+
 ### `IOscilloscopeDevice`
 Full-capture waveform instrument: configurable channel count, sample rate, amplitude,
 frequency, and waveform shape (sine / square / triangle / sawtooth) with seeded additive
@@ -780,19 +831,46 @@ dummy bytes. Gyro and accelerometer parsing, clock injection, health, and retry 
 driver.
 
 ### `NmeaGpsDevice`
-Parses `$--GGA` (position, altitude, and fix quality) and `$--RMC` (speed plus course over
-ground) NMEA 0183 sentences from a byte stream, buffering partial lines across reads. GGA
-quality `0` maps to `GpsFixStatus.NoFix`; any higher quality maps to `Fix3D`. RMC speed and
+Parses `$--GGA` (position, altitude, fix quality, and satellite count) and `$--RMC` (speed
+plus course over ground) NMEA 0183 sentences from a byte stream, buffering partial lines
+across reads. GGA quality `0` maps to `GpsFixStatus.NoFix`; any higher quality maps to
+`Fix3D`, and the GGA satellite field populates `GpsData.SatelliteCount`. RMC speed and
 course become a north/east velocity vector, preserving the existing vertical component and
-fix status. Any two-character talker ID (`GP`, `GN`, `GL`, ...) is accepted. Timestamps are
-relative to `Initialize`, and reads use an optional clock, retry policy, and health tracker.
+fix status. Any two-character talker ID (`GP`, `GN`, `GL`, ...) is accepted, and malformed
+checksums are rejected. Timestamps are relative to `Initialize`, and reads use an optional
+clock, retry policy, and health tracker.
 
 ### `UbxGpsDevice`
 Parses u-blox UBX `NAV-PVT` (class `0x01`, id `0x07`, 92-byte payload) frames. Sync bytes,
 length, and the Fletcher-8 checksum are validated; garbage and partial frames are retained
 or skipped without losing the next valid frame. UBX velocities are NED in millimetres per
-second and map to `GpsData.Velocity` as north/east/up with the down component negated. Like
-the NMEA driver, it supports an injected clock, retries, health, and self-test.
+second and map to `GpsData.Velocity` as north/east/up with the down component negated, and
+the NAV-PVT satellite field populates `GpsData.SatelliteCount`. Like the NMEA driver, it
+supports an injected clock, retries, health, and self-test.
+
+### `Bme280BarometerDevice`
+Bosch BME280 / BMP280 barometer over I2C, exposed as `IBarometerDevice` and
+`IDeviceHealth`. Reads the chip ID (`0x60` for BME280, `0x58` for BMP280), parses the
+factory calibration block at `0x88`, and applies the datasheet temperature and pressure
+compensation before reporting pressure in hPa and altitude relative to sea level. The
+driver configures humidity/oversampling registers only for the BME280 and can be told to
+reject BMP280 parts. Reads support clock injection, retry, health, and self-test.
+
+### `Ina219BatteryMonitor`
+Texas Instruments INA219 high-side current/voltage monitor over I2C, exposed as
+`IBatteryDevice` and `IDeviceHealth`. Programs the configuration and calibration registers
+from the configured shunt resistance and maximum expected current, scales the bus-voltage
+and current registers, and derives state of charge from bus voltage between the configured
+empty and full thresholds (the part has no coulomb counter). The shunt gain range is chosen
+automatically, samples are signed, and reads support clock injection, retry, and self-test.
+
+### `Pca9685Controller` / `Pca9685ServoDevice`
+NXP PCA9685 16-channel, 12-bit PWM controller over I2C. The controller computes the prescale
+for a target frequency (121 for 50 Hz), programs `MODE1`/`MODE2`, and writes per-channel
+on/off counts. `Pca9685ServoDevice` maps a mechanical angle to a pulse width and applies a
+slew-rate limit per `Update`, sharing one controller across up to 16 servo instances. Servos
+are `IServoDevice` + `IDeviceHealth`, clamp angles to their configured range, and write a
+neutral pulse on initialization.
 
 ### `PwmMotorDevice`
 Drives a conventional hobby ESC with 50 Hz PWM: throttle `[0, 1]` maps to 1000–2000 µs
@@ -815,6 +893,41 @@ using var esc = new DShotMotorDevice("esc-01", coProcessorTransport);
 esc.Initialize();
 esc.SetThrottle(0.4); // encodes and sends a CRC-checked frame
 ```
+
+## Testing Fakes
+
+`HelixForge.Testing` packages the transport and runtime fakes used by the HelixForge test
+suite so consumers can exercise their own drivers without hardware. It is a library package,
+not a test framework, and targets `net8.0` and `net10.0`.
+
+```csharp
+using System.Collections.Generic;
+using HelixForge;
+using HelixForge.Hardware.Drivers;
+using HelixForge.Testing;
+
+var bus = new FakeI2cBus(new Dictionary<int, byte>
+{
+    [0xD0] = 0x60, // chip ID; seed calibration/data registers too for meaningful readings
+});
+using var barometer = new Bme280BarometerDevice("baro-01", bus);
+barometer.Initialize();
+BarometerData reading = barometer.Read();
+```
+
+| Fake | Replaces |
+|---|---|
+| `FakeI2cBus` / `FakeI2cDevice` | byte-addressed I2C bus and device |
+| `FakeI2cRegisterBus` / `FakeI2cRegisterDevice` | 16-bit big-endian register I2C device |
+| `FakeSpiBus` / `FakeSpiDevice` | full-duplex SPI bus and device |
+| `FakeSerialTransport` | byte-stream UART |
+| `FakePwmChannel` | duty-cycle PWM output |
+| `FakeDShotTransport` | encoded DShot frame sink |
+| `FakeDevice` / `RecordingTickable` / `FakeBackend` | runtime host and scheduling |
+| `ScriptedInstrumentConnection` | queued-response instrument byte stream |
+
+`ManualClock` and `ManualDelayStrategy` live in the core `HelixForge` package so they are
+available to any consumer that needs deterministic time.
 
 ## Supported Frameworks
 

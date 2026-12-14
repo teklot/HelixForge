@@ -60,7 +60,7 @@ public sealed class SimGpsDevice : IGpsDevice
         _currentTime = TimeSpan.Zero;
         _fixStatus = _config.BaseFixStatus;
         _dropoutRemaining = 0.0;
-        LatestReading = new GpsData(_latitude, _longitude, _altitude, _velocity, _currentTime, _fixStatus);
+        LatestReading = BuildReading(_latitude, _longitude, _altitude, _velocity, _fixStatus);
     }
 
     /// <inheritdoc/>
@@ -73,7 +73,7 @@ public sealed class SimGpsDevice : IGpsDevice
         _currentTime = TimeSpan.Zero;
         _fixStatus = _config.BaseFixStatus;
         _dropoutRemaining = 0.0;
-        LatestReading = new GpsData(_latitude, _longitude, _altitude, _velocity, _currentTime, _fixStatus);
+        LatestReading = BuildReading(_latitude, _longitude, _altitude, _velocity, _fixStatus);
     }
 
     /// <inheritdoc/>
@@ -107,12 +107,11 @@ public sealed class SimGpsDevice : IGpsDevice
         double noiseLon = noiseSd * GaussianRandom() / metersPerDegreeLon;
         double noiseAlt = noiseSd * GaussianRandom();
 
-        LatestReading = new GpsData(
+        LatestReading = BuildReading(
             _latitude + noiseLat,
             _longitude + noiseLon,
             _altitude + noiseAlt,
             _velocity,
-            _currentTime,
             _fixStatus);
     }
 
@@ -130,6 +129,12 @@ public sealed class SimGpsDevice : IGpsDevice
 
     /// <inheritdoc/>
     public void Dispose() { }
+
+    private GpsData BuildReading(double latitude, double longitude, double altitude, Vector3 velocity, GpsFixStatus fixStatus)
+    {
+        int satellites = fixStatus == GpsFixStatus.NoFix ? 0 : _config.SatelliteCount;
+        return new GpsData(latitude, longitude, altitude, velocity, _currentTime, fixStatus, satellites);
+    }
 
     private void AdvanceDropout(TimeSpan deltaTime)
     {

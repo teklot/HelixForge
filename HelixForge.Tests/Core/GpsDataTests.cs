@@ -15,6 +15,22 @@ public class GpsDataTests
         Assert.Equal(new Vector3(1, 2, 3), data.Velocity);
         Assert.Equal(TimeSpan.FromSeconds(2), data.Timestamp);
         Assert.Equal(GpsFixStatus.Fix3D, data.FixStatus); // default
+        Assert.Equal(0, data.SatelliteCount); // default
+    }
+
+    [Fact]
+    public void Constructor_WithSatelliteCount_SetsSatelliteCount()
+    {
+        var data = new GpsData(
+            37.7749,
+            -122.4194,
+            10.5,
+            Vector3.Zero,
+            TimeSpan.FromSeconds(1),
+            GpsFixStatus.Fix3D,
+            satelliteCount: 11);
+
+        Assert.Equal(11, data.SatelliteCount);
     }
 
     [Fact]

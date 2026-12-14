@@ -45,6 +45,10 @@ internal static class TelemetrySample
         var buffered = new BufferedSink(csv, capacity: 8192, TelemetryDropPolicy.DropOldest);
         bus.AddSink(buffered);
 
+        int fixReports = 0;
+        using ITelemetrySubscription subscription =
+            bus.SubscribeScalar("gps-01", "satellite_count", (_, _) => fixReports++);
+
         var engine = new SimulationEngine(registry, bus, new SimulationConfig
         {
             TimeStep = timeStep
@@ -53,6 +57,10 @@ internal static class TelemetrySample
 
         buffered.Flush(TimeSpan.FromSeconds(10));
         csv.Flush();
+
+        TelemetryEvent[] latest = bus.GetLatestSnapshot();
+        _ = bus.TryGetLatestScalar("motor-01", "throttle", out double latestThrottle, out TimeSpan throttleTime);
+        TelemetrySinkStats[] sinkStats = bus.GetSinkStats();
         bus.Dispose();
 
         System.Console.WriteLine($"CSV file : {path}");
@@ -60,6 +68,26 @@ internal static class TelemetrySample
         System.Console.WriteLine($"Dropped  : {buffered.DroppedCount}");
         System.Console.WriteLine($"Failed   : {buffered.FailedCount}");
         System.Console.WriteLine($"Pending  : {buffered.PendingCount}");
+        System.Console.WriteLine();
+        System.Console.WriteLine("--- Telemetry Read Side ---");
+        System.Console.WriteLine($"Subscriptions : {fixReports} satellite_count events (handle active={subscription.IsActive})");
+        System.Console.WriteLine($"Tracked pairs : {latest.Length}");
+        System.Console.WriteLine($"Latest throttle: {latestThrottle:F3} at {throttleTime.TotalMilliseconds:F0} ms");
+        System.Console.WriteLine($"Sinks         : {sinkStats.Length}, failures={bus.FailedPublishCount}");
+        System.Console.WriteLine();
+        System.Console.WriteLine("Latest values:");
+        int shownLatest = 0;
+        foreach (TelemetryEvent latestEvent in latest)
+        {
+            string value = latestEvent.IsVector
+                ? $"({latestEvent.VectorValue.X:F3}, {latestEvent.VectorValue.Y:F3}, {latestEvent.VectorValue.Z:F3})"
+                : latestEvent.DoubleValue.ToString("F3");
+            System.Console.WriteLine(
+                $"  {latestEvent.DeviceId,-10} {latestEvent.MetricName,-16} {value,20} @ {latestEvent.Timestamp.TotalMilliseconds,6:F0} ms");
+            if (++shownLatest == 8)
+                break;
+        }
+
         System.Console.WriteLine();
         System.Console.WriteLine("First rows:");
 

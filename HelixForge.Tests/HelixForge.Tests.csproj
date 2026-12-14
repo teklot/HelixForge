@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <Using Include="HelixForge.Testing" />
   </ItemGroup>
 
   <ItemGroup>
@@ -29,6 +30,7 @@
     <ProjectReference Include="..\HelixForge.Telemetry\HelixForge.Telemetry.csproj" />
     <ProjectReference Include="..\HelixForge.Control\HelixForge.Control.csproj" />
     <ProjectReference Include="..\HelixForge.Instruments\HelixForge.Instruments.csproj" />
+    <ProjectReference Include="..\HelixForge.Testing\HelixForge.Testing.csproj" />
   </ItemGroup>
 
 </Project>

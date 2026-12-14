@@ -254,6 +254,7 @@ public class SimulationEngineTests
         Assert.Contains(events, e => e.DeviceId == "baro-01" && e.MetricName == "altitude");
         Assert.Contains(events, e => e.DeviceId == "servo-01" && e.MetricName == "angle");
         Assert.Contains(events, e => e.DeviceId == "gps-01" && e.MetricName == "fix_status");
+        Assert.Contains(events, e => e.DeviceId == "gps-01" && e.MetricName == "satellite_count");
         Assert.Contains(events, e => e.DeviceId == "batt-01" && e.MetricName == "voltage");
         Assert.Contains(events, e => e.DeviceId == "batt-01" && e.MetricName == "soc");
         Assert.Contains(events, e => e.DeviceId == "dd-01" && e.MetricName == "pose.x");

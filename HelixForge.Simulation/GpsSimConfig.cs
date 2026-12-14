@@ -23,6 +23,12 @@ public sealed class GpsSimConfig
     /// <summary>Base fix status when not in a dropout window. Default is Fix3D.</summary>
     public GpsFixStatus BaseFixStatus { get; set; } = GpsFixStatus.Fix3D;
 
+    /// <summary>
+    /// Number of satellites used in the fix when a fix is present. Reported as zero
+    /// while the receiver is in a dropout window. Default is 10.
+    /// </summary>
+    public int SatelliteCount { get; set; } = 10;
+
     /// <summary>Probability per second of entering a dropout window. Default is 0.0 (no dropouts).</summary>
     public double DropoutRate { get; set; } = 0.0;
 

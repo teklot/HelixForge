@@ -57,4 +57,24 @@ public class SimGpsDeviceTests
         Assert.Equal(37.7749, data.Latitude, 4);
         Assert.Equal(-122.4194, data.Longitude, 4);
     }
+
+    [Fact]
+    public void Read_ReportsConfiguredSatelliteCount()
+    {
+        var gps = new SimGpsDevice("gps-01", new GpsSimConfig { SatelliteCount = 12 });
+        gps.Initialize();
+
+        Assert.Equal(12, gps.Read().SatelliteCount);
+    }
+
+    [Fact]
+    public void Read_NoFix_ReportsZeroSatellites()
+    {
+        var gps = new SimGpsDevice(
+            "gps-01",
+            new GpsSimConfig { BaseFixStatus = GpsFixStatus.NoFix, SatelliteCount = 12 });
+        gps.Initialize();
+
+        Assert.Equal(0, gps.Read().SatelliteCount);
+    }
 }

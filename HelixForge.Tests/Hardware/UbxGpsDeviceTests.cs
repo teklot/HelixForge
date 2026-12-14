@@ -215,6 +215,17 @@ public class UbxGpsDeviceTests
         Assert.Equal(1, device.Health.RetryCount);
     }
 
+    [Fact]
+    public void Read_ParsesSatelliteCount()
+    {
+        var (device, transport) = CreateDevice();
+        transport.Feed(BuildNavPvt(latitude: 377749000, satelliteCount: 12));
+
+        GpsData reading = device.Read();
+
+        Assert.Equal(12, reading.SatelliteCount);
+    }
+
     private static (UbxGpsDevice Device, FakeSerialTransport Transport) CreateDevice()
     {
         var transport = new FakeSerialTransport();
@@ -231,10 +242,12 @@ public class UbxGpsDeviceTests
         int velocityNorth = 0,
         int velocityEast = 0,
         int velocityDown = 0,
+        byte satelliteCount = 0,
         bool corruptChecksum = false)
     {
         var payload = new byte[NavPvtPayloadLength];
         payload[20] = fixType;
+        payload[23] = satelliteCount;
         BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(24), longitude);
         BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(28), latitude);
         BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(36), heightMsl);

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Text;
 using HelixForge.Instruments;
 
@@ -7,7 +8,8 @@ namespace HelixForge.Demo;
 /// <summary>
 /// Instrument sample: exercises every instrument sim — the SCPI wire seam
 /// (SimScpiInstrument over an in-memory byte stream), oscilloscope, DAQ, PLC,
-/// bench power supply, and battery cycler.
+/// bench power supply, battery cycler, and the real DP832 driver over a scripted
+/// host connection.
 /// </summary>
 internal static class InstrumentsSample
 {
@@ -23,6 +25,7 @@ internal static class InstrumentsSample
         Plc();
         BenchPsu(timeStep, duration);
         BatteryCycler(timeStep, duration);
+        RigolDriver();
     }
 
     private static void ScpiSeam()
@@ -209,5 +212,57 @@ internal static class InstrumentsSample
         var reply = Encoding.ASCII.GetString(connection.ReadAvailable());
         string preview = reply.Length > 80 ? reply.Substring(0, 80) + "..." : reply;
         System.Console.WriteLine($"  SCPI {query} -> {preview}");
+    }
+
+    private static void RigolDriver()
+    {
+        System.Console.WriteLine("--- 7. Rigol DP832 driver (scripted host connection) ---");
+        System.Console.WriteLine("The driver speaks SCPI; the host owns the real TCP/serial connection.");
+        System.Console.WriteLine();
+
+        var connection = new DemoInstrumentConnection();
+        connection.EnqueueResponseLine("RIGOL TECHNOLOGIES,DP832,SN123,00.01.14");
+        connection.EnqueueResponseLine("12.000");
+        connection.EnqueueResponseLine("1.250");
+
+        using var psu = new RigolDp832PowerSupply("psu-rigol", connection);
+        psu.Initialize();
+        psu.SetVoltage(12.0);
+        psu.SetOutputEnabled(true);
+        psu.UpdateClock();
+
+        System.Console.WriteLine(
+            $"  {psu.DeviceId}: output={psu.OutputEnabled} {psu.OutputVoltage:F3}V {psu.OutputCurrent:F3}A " +
+            $"health={psu.Health.State}");
+        System.Console.WriteLine();
+    }
+
+    private sealed class DemoInstrumentConnection : IInstrumentStreamConnection
+    {
+        private readonly Queue<byte> _responses = new Queue<byte>();
+        private bool _disposed;
+
+        public bool IsOpen => !_disposed;
+
+        public void EnqueueResponseLine(string text)
+        {
+            foreach (byte value in Encoding.ASCII.GetBytes(text + "\r\n"))
+                _responses.Enqueue(value);
+        }
+
+        public void Write(byte[] bytes)
+        {
+            if (_disposed)
+                throw new InvalidOperationException("The demo instrument connection is closed.");
+        }
+
+        public byte[] ReadAvailable()
+        {
+            byte[] data = _responses.ToArray();
+            _responses.Clear();
+            return data;
+        }
+
+        public void Dispose() => _disposed = true;
     }
 }

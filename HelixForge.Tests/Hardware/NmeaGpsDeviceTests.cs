@@ -52,6 +52,65 @@ public class NmeaGpsDeviceTests
     }
 
     [Fact]
+    public void Read_ParsesSatelliteCountFromGga()
+    {
+        var (device, transport) = CreateDevice();
+        transport.Feed(GgaSentence);
+
+        GpsData reading = device.Read();
+
+        Assert.Equal(8, reading.SatelliteCount);
+    }
+
+    [Fact]
+    public void Read_RmcPreservesSatelliteCount()
+    {
+        var (device, transport) = CreateDevice();
+        transport.Feed(GgaSentence);
+        transport.Feed(RmcSentence);
+
+        GpsData reading = device.Read();
+
+        Assert.Equal(8, reading.SatelliteCount);
+    }
+
+    [Fact]
+    public void Read_RejectsSentenceWithBadChecksum()
+    {
+        var (device, transport) = CreateDevice();
+        transport.Feed("$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*00\r\n");
+
+        GpsData reading = device.Read();
+
+        Assert.Equal(GpsData.Empty, reading);
+    }
+
+    [Fact]
+    public void Read_RejectsSentenceWithoutChecksumByDefault()
+    {
+        var (device, transport) = CreateDevice();
+        transport.Feed("$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,\r\n");
+
+        GpsData reading = device.Read();
+
+        Assert.Equal(GpsData.Empty, reading);
+    }
+
+    [Fact]
+    public void Read_AcceptsSentenceWithoutChecksumWhenNotRequired()
+    {
+        var transport = new FakeSerialTransport();
+        using var device = new NmeaGpsDevice("gps-01", transport, requireChecksum: false);
+        device.Initialize();
+        transport.Feed("$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,\r\n");
+
+        GpsData reading = device.Read();
+
+        Assert.Equal(48.1173, reading.Latitude, 4);
+        Assert.Equal(8, reading.SatelliteCount);
+    }
+
+    [Fact]
     public void Read_ParsesRmcSpeedAndCourseAsNorthEastVelocity()
     {
         var (device, transport) = CreateDevice();
@@ -104,7 +163,7 @@ public class NmeaGpsDeviceTests
         transport.Feed(GgaLine(1));
         GpsData before = device.Read();
 
-        transport.Feed("$GPRMC,123519,A,4807.038,N,01131.000,E,022.4,,230394,003.1,W\r\n");
+        transport.Feed(BuildSentence("GPRMC,123519,A,4807.038,N,01131.000,E,022.4,,230394,003.1,W"));
         GpsData after = device.Read();
 
         Assert.Equal(before.Velocity, after.Velocity);
@@ -120,7 +179,7 @@ public class NmeaGpsDeviceTests
         GpsData partial = device.Read();
         Assert.Equal(0.0, partial.Latitude);
 
-        transport.Feed("1131.000,E,1,08,0.9,545.4,M,46.9,M,,*48\r\n");
+        transport.Feed("1131.000,E,1,08,0.9,545.4,M,46.9,M,,*59\r\n");
         GpsData complete = device.Read();
 
         Assert.Equal(48.1173, complete.Latitude, 4);
@@ -131,7 +190,7 @@ public class NmeaGpsDeviceTests
     public void Read_IgnoresUnknownAndMalformedSentences()
     {
         var (device, transport) = CreateDevice();
-        transport.Feed("$GPGSV,3,1,11,03,03,111,00*71\r\n");
+        transport.Feed("$GPGSV,3,1,11,03,03,111,00*4A\r\n");
         transport.Feed("$GPGGA,bad,data\n");
 
         GpsData reading = device.Read();
@@ -143,7 +202,7 @@ public class NmeaGpsDeviceTests
     public void Read_SouthAndWestDirectionsAreNegative()
     {
         var (device, transport) = CreateDevice();
-        transport.Feed("$GPGGA,123519,4807.038,S,01131.000,W,1,08,0.9,545.4,M,46.9,M,,*47\r\n");
+        transport.Feed("$GPGGA,123519,4807.038,S,01131.000,W,1,08,0.9,545.4,M,46.9,M,,*48\r\n");
 
         GpsData reading = device.Read();
 
@@ -265,12 +324,21 @@ public class NmeaGpsDeviceTests
     }
 
     private static string GgaLine(int fixQuality) =>
-        FormattableString.Invariant(
-            $"$GPGGA,123519,4807.038,N,01131.000,E,{fixQuality},08,0.9,545.4,M,46.9,M,,\r\n");
+        BuildSentence(FormattableString.Invariant(
+            $"GPGGA,123519,4807.038,N,01131.000,E,{fixQuality},08,0.9,545.4,M,46.9,M,,"));
 
     private static string RmcLine(double courseDegrees) =>
-        FormattableString.Invariant(
-            $"$GPRMC,123519,A,4807.038,N,01131.000,E,022.4,{courseDegrees:000.0},230394,003.1,W\r\n");
+        BuildSentence(FormattableString.Invariant(
+            $"GPRMC,123519,A,4807.038,N,01131.000,E,022.4,{courseDegrees:000.0},230394,003.1,W"));
+
+    private static string BuildSentence(string body)
+    {
+        int checksum = 0;
+        foreach (char value in body)
+            checksum ^= value;
+
+        return "$" + body + "*" + checksum.ToString("X2") + "\r\n";
+    }
 
     private static (NmeaGpsDevice Device, FakeSerialTransport Transport) CreateDevice()
     {

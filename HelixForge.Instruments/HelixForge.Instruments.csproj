@@ -6,7 +6,7 @@
     <Description>HelixForge instrument &amp; industrial device models: oscilloscope, DAQ, PLC, bench power supply, and battery cycler contracts with deterministic simulation backends. Standalone library with its own byte stream seam.</Description>
     <PackageId>HelixForge.Instruments</PackageId>
     <PackageTags>HelixForge;Instruments;Oscilloscope;DAQ;PLC;SCPI;Simulation</PackageTags>
-    <PackageReleaseNotes>Adds instrument &amp; industrial device contracts with deterministic sim models, telemetry metrics, and a standalone SCPI wire seam (IEEE-488.2 block framing).</PackageReleaseNotes>
+    <PackageReleaseNotes>Adds the device-scoped `ScpiInstrument` helper and the Rigol DP832 bench-power-supply driver over `IInstrumentStreamConnection`; transport setup and response pumping remain the host's responsibility.</PackageReleaseNotes>
   </PropertyGroup>
 
   <ItemGroup>

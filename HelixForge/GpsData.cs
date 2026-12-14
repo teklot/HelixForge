@@ -25,6 +25,12 @@ public readonly struct GpsData : IEquatable<GpsData>
     /// <summary>Quality of the position fix at this reading.</summary>
     public GpsFixStatus FixStatus { get; }
 
+    /// <summary>
+    /// Number of satellites used in the fix. Zero when there is no fix or the
+    /// receiver does not report a count.
+    /// </summary>
+    public int SatelliteCount { get; }
+
     /// <summary>Creates a new GPS data snapshot.</summary>
     /// <param name="latitude">Latitude in decimal degrees.</param>
     /// <param name="longitude">Longitude in decimal degrees.</param>
@@ -32,7 +38,15 @@ public readonly struct GpsData : IEquatable<GpsData>
     /// <param name="velocity">Velocity vector in meters per second.</param>
     /// <param name="timestamp">Time of this reading.</param>
     /// <param name="fixStatus">Quality of the position fix. Defaults to a full 3D fix.</param>
-    public GpsData(double latitude, double longitude, double altitude, Vector3 velocity, TimeSpan timestamp, GpsFixStatus fixStatus = GpsFixStatus.Fix3D)
+    /// <param name="satelliteCount">Number of satellites used in the fix. Defaults to zero.</param>
+    public GpsData(
+        double latitude,
+        double longitude,
+        double altitude,
+        Vector3 velocity,
+        TimeSpan timestamp,
+        GpsFixStatus fixStatus = GpsFixStatus.Fix3D,
+        int satelliteCount = 0)
     {
         Latitude = latitude;
         Longitude = longitude;
@@ -40,6 +54,7 @@ public readonly struct GpsData : IEquatable<GpsData>
         Velocity = velocity;
         Timestamp = timestamp;
         FixStatus = fixStatus;
+        SatelliteCount = satelliteCount;
     }
 
     /// <summary>An empty GPS reading with zero values and no fix.</summary>
@@ -53,7 +68,8 @@ public readonly struct GpsData : IEquatable<GpsData>
             && Altitude.Equals(other.Altitude)
             && Velocity.Equals(other.Velocity)
             && Timestamp.Equals(other.Timestamp)
-            && FixStatus == other.FixStatus;
+            && FixStatus == other.FixStatus
+            && SatelliteCount == other.SatelliteCount;
     }
 
     /// <inheritdoc />
@@ -71,11 +87,12 @@ public readonly struct GpsData : IEquatable<GpsData>
             hash = hash * 31 + Velocity.GetHashCode();
             hash = hash * 31 + Timestamp.GetHashCode();
             hash = hash * 31 + FixStatus.GetHashCode();
+            hash = hash * 31 + SatelliteCount.GetHashCode();
             return hash;
         }
     }
 
     /// <inheritdoc />
     public override string ToString() =>
-        $"GpsData[Lat={Latitude:F6}, Lon={Longitude:F6}, Alt={Altitude:F2}m, Fix={FixStatus}, T={Timestamp.TotalMilliseconds:F1}ms]";
+        $"GpsData[Lat={Latitude:F6}, Lon={Longitude:F6}, Alt={Altitude:F2}m, Fix={FixStatus}, Sats={SatelliteCount}, T={Timestamp.TotalMilliseconds:F1}ms]";
 }
