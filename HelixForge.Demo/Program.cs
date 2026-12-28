@@ -42,12 +42,15 @@ class Program
         }
 
         var telemetry = new TelemetryBus();
-        telemetry.AddSink(new ConsoleSink());
+        int eventCount = 0;
+        telemetry.AddSink(new DelegateSink(_ => eventCount++));
 
         System.Console.WriteLine("=== HelixForge UAV Stabilization Demo ===");
         System.Console.WriteLine($"Mode: {(options.UseRealHardware ? "REAL HARDWARE" : "Simulation")}");
         System.Console.WriteLine();
         System.Console.WriteLine("Run `--sample <mag|baro|servo|gps|control|instruments|telemetry>` for per-device demos, or `--help` for options.");
+        System.Console.WriteLine();
+        System.Console.WriteLine("Live telemetry is queried from the bus in the periodic status lines below.");
         System.Console.WriteLine();
 
         if (options.UseRealHardware)
@@ -59,6 +62,7 @@ class Program
             SimulationDemo.Run(telemetry, options.TimeStep, duration);
         }
 
+        System.Console.WriteLine($"Telemetry events: {eventCount}, tracked device/metric pairs: {telemetry.LatestCount}");
         telemetry.Dispose();
     }
 
@@ -171,12 +175,7 @@ class Program
         }
     }
 
-    static TelemetryBus MakeBus()
-    {
-        var telemetry = new TelemetryBus();
-        telemetry.AddSink(new ConsoleSink());
-        return telemetry;
-    }
+    static TelemetryBus MakeBus() => new TelemetryBus();
 
     static void RunSample(string name, TimeSpan timeStep, TimeSpan duration)
     {

@@ -12,8 +12,10 @@
     <PackageLicenseFile>LICENSE</PackageLicenseFile>
     <PackageTags>HelixForge;Simulation;Robotics;UAV;Deterministic;dotnet-library</PackageTags>
     <PackageReleaseNotes>
-      - GPS simulation now reports a configurable satellite count, matching the real NMEA/UBX drivers
-      - Simulation remains deterministic and allocates nothing per step when telemetry is disabled
+      Stable API with semantic versioning commitment.
+      - GPS simulation reports a configurable satellite count, matching the real NMEA/UBX drivers
+      - Deterministic stepping with verified zero allocations per step, with or without telemetry
+      - SourceLink enabled
     </PackageReleaseNotes>
     <PackageProjectUrl>https://github.com/teklot/HelixForge</PackageProjectUrl>
     <RepositoryUrl>https://github.com/teklot/HelixForge.git</RepositoryUrl>

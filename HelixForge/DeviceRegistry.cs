@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 
 namespace HelixForge;
 
@@ -8,10 +7,26 @@ namespace HelixForge;
 /// Central registry for device lookup by ID and type.
 /// Populated at system startup; used for device resolution.
 /// </summary>
+/// <remarks>
+/// <para>
+/// <strong>Thread-safety contract:</strong> registration and unregistration are
+/// composition-time operations and must be completed before the runtime loop starts.
+/// Reads (<see cref="GetById"/>, <see cref="GetByType{T}"/>,
+/// <see cref="GetAllByType{T}"/>, <see cref="GetAllImplementing{T}"/>,
+/// <see cref="GetAllDevices"/>, <see cref="Contains"/>, <see cref="Count"/>) are safe
+/// to call concurrently from readers once composition has finished; typed lookups
+/// return cached snapshot arrays that are invalidated by later registration changes
+/// and must not be mutated. Do not register or unregister while readers are active.
+/// </para>
+/// <para>
+/// Matching uses runtime <c>is T</c> checks over the registration-order list rather
+/// than <see cref="Type.GetInterfaces"/>, so capability lookups are trimming- and
+/// Native AOT-safe without requiring root annotations on dynamically loaded types.
+/// </para>
+/// </remarks>
 public sealed class DeviceRegistry
 {
     private readonly Dictionary<string, IDevice> _devicesById = new Dictionary<string, IDevice>(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<Type, List<IDevice>> _devicesByType = new Dictionary<Type, List<IDevice>>();
     private readonly Dictionary<Type, object> _typeSnapshots = new Dictionary<Type, object>();
     private readonly List<IDevice> _registrationOrder = new List<IDevice>();
 
@@ -21,7 +36,7 @@ public sealed class DeviceRegistry
     public int Count => _devicesById.Count;
 
     /// <summary>
-    /// Registers a device in the registry.
+    /// Registers a device in the registry. Call during composition, before the runtime loop starts.
     /// </summary>
     /// <param name="device">The device to register.</param>
     /// <exception cref="ArgumentNullException">Thrown when device is null.</exception>
@@ -38,23 +53,11 @@ public sealed class DeviceRegistry
 
         _devicesById[device.DeviceId] = device;
         _registrationOrder.Add(device);
-
-        var types = GetImplementedDeviceTypes(device);
-        foreach (var type in types)
-        {
-            if (!_devicesByType.TryGetValue(type, out var list))
-            {
-                list = new List<IDevice>();
-                _devicesByType[type] = list;
-            }
-            list.Add(device);
-        }
-
         _typeSnapshots.Clear();
     }
 
     /// <summary>
-    /// Unregisters a device by its ID.
+    /// Unregisters a device by its ID. Call during composition, before the runtime loop starts.
     /// </summary>
     /// <param name="deviceId">The device ID to remove.</param>
     /// <returns>True if the device was found and removed.</returns>
@@ -65,18 +68,6 @@ public sealed class DeviceRegistry
 
         _devicesById.Remove(deviceId);
         _registrationOrder.Remove(device);
-
-        var types = GetImplementedDeviceTypes(device);
-        foreach (var type in types)
-        {
-            if (_devicesByType.TryGetValue(type, out var list))
-            {
-                list.Remove(device);
-                if (list.Count == 0)
-                    _devicesByType.Remove(type);
-            }
-        }
-
         _typeSnapshots.Clear();
         return true;
     }
@@ -95,19 +86,18 @@ public sealed class DeviceRegistry
     /// <summary>
     /// Retrieves the first device matching the specified type.
     /// </summary>
-    /// <typeparam name="T">The device interface type.</typeparam>
+    /// <typeparam name="T">The device interface or concrete type.</typeparam>
     /// <returns>The first matching device, or null if none found.</returns>
     public T? GetByType<T>() where T : class, IDevice
     {
-        if (_devicesByType.TryGetValue(typeof(T), out var list) && list.Count > 0)
-            return list[0] as T;
-        return null;
+        T[] matches = GetAllImplementing<T>();
+        return matches.Length > 0 ? matches[0] : null;
     }
 
     /// <summary>
     /// Retrieves all devices matching the specified type.
     /// </summary>
-    /// <typeparam name="T">The device interface type.</typeparam>
+    /// <typeparam name="T">The device interface or concrete type.</typeparam>
     /// <returns>A cached snapshot array of matching devices (empty if none found).</returns>
     /// <remarks>
     /// Registration and unregistration are expected during composition, before the
@@ -123,7 +113,7 @@ public sealed class DeviceRegistry
     /// Retrieves all registered devices that implement the specified type, including
     /// non-device capability interfaces such as <see cref="ITickable"/>.
     /// </summary>
-    /// <typeparam name="T">The interface type to match.</typeparam>
+    /// <typeparam name="T">The interface or concrete type to match.</typeparam>
     /// <returns>A cached snapshot array in registration order (empty if none found).</returns>
     /// <remarks>
     /// Registration and unregistration are expected during composition, before the
@@ -132,21 +122,36 @@ public sealed class DeviceRegistry
     /// </remarks>
     public T[] GetAllImplementing<T>() where T : class
     {
-        if (!_devicesByType.TryGetValue(typeof(T), out var list))
-            return Array.Empty<T>();
-
         if (_typeSnapshots.TryGetValue(typeof(T), out var cached))
             return (T[])cached;
 
-        var snapshot = new T[list.Count];
-        for (int i = 0; i < list.Count; i++)
-            snapshot[i] = (T)list[i];
+        int count = 0;
+        for (int i = 0; i < _registrationOrder.Count; i++)
+        {
+            if (_registrationOrder[i] is T)
+                count++;
+        }
+
+        if (count == 0)
+        {
+            _typeSnapshots[typeof(T)] = Array.Empty<T>();
+            return Array.Empty<T>();
+        }
+
+        var snapshot = new T[count];
+        int index = 0;
+        for (int i = 0; i < _registrationOrder.Count; i++)
+        {
+            if (_registrationOrder[i] is T match)
+                snapshot[index++] = match;
+        }
+
         _typeSnapshots[typeof(T)] = snapshot;
         return snapshot;
     }
 
     /// <summary>
-    /// Gets all registered devices.
+    /// Gets all registered devices in registration order.
     /// </summary>
     /// <returns>A snapshot of all registered devices in registration order.</returns>
     public IReadOnlyList<IDevice> GetAllDevices()
@@ -157,33 +162,10 @@ public sealed class DeviceRegistry
     /// <summary>
     /// Checks whether a device with the specified ID is registered.
     /// </summary>
-    /// <param name="deviceId">The device ID to check.</param>
+    /// <param name="deviceId">The device ID.</param>
     /// <returns>True if the device is registered.</returns>
     public bool Contains(string deviceId)
     {
         return _devicesById.ContainsKey(deviceId);
-    }
-
-    private static List<Type> GetImplementedDeviceTypes(IDevice device)
-    {
-        var types = new List<Type>();
-
-        // Index the concrete type so lookups by concrete class (e.g. SimMotorDevice)
-        // resolve, not just interface types.
-        var concreteType = device.GetType();
-        types.Add(concreteType);
-
-        var interfaceType = concreteType;
-        while (interfaceType != null)
-        {
-            foreach (var iface in interfaceType.GetInterfaces())
-            {
-                if (iface != typeof(IDisposable) && !types.Contains(iface))
-                    types.Add(iface);
-            }
-            interfaceType = interfaceType.BaseType;
-        }
-
-        return types;
     }
 }

@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Threading;
 
@@ -11,16 +10,25 @@ namespace HelixForge.Telemetry;
 /// Implements <see cref="ITelemetryPublisher"/> to integrate with the simulation engine.
 /// </summary>
 /// <remarks>
-/// Publishing fans out synchronously on the calling thread. Sink registration and
-/// subscription creation are thread-safe; callbacks and latest-value reads may be
-/// invoked from any thread. The latest-value cache is per metric, not a global
-/// transactional snapshot, and no history is retained.
+/// <para>
+/// <strong>Thread-safety contract:</strong> publishing, sink/subscription
+/// registration and removal, latest-value reads, and <see cref="Dispose"/> may all be
+/// called concurrently from multiple threads. Publishing fans out synchronously on
+/// the calling thread; the latest-value cache is per metric, not a global
+/// transactional snapshot, and no history is retained. Callback exceptions are
+/// isolated and counted; one failing sink or subscription never blocks the others.
+/// </para>
+/// <para>
+/// Registration and removal take effect on subsequent publishes. Disposing the bus
+/// does not interrupt an in-flight fan-out, but no new publishes are accepted once
+/// disposal begins.
+/// </para>
 /// </remarks>
 public sealed class TelemetryBus : ITelemetryPublisher, IDisposable
 {
     private readonly object _gate = new object();
-    private readonly ConcurrentDictionary<TelemetryKey, TelemetryEvent> _latest =
-        new ConcurrentDictionary<TelemetryKey, TelemetryEvent>();
+    private readonly Dictionary<TelemetryKey, TelemetryEvent> _latest =
+        new Dictionary<TelemetryKey, TelemetryEvent>();
     private SinkEntry[] _sinks = Array.Empty<SinkEntry>();
     private SubscriptionEntry[] _subscriptions = Array.Empty<SubscriptionEntry>();
     private long _failedPublishCount;
@@ -40,7 +48,14 @@ public sealed class TelemetryBus : ITelemetryPublisher, IDisposable
     /// <summary>
     /// Gets the number of distinct device/metric pairs currently tracked.
     /// </summary>
-    public int LatestCount => _latest.Count;
+    public int LatestCount
+    {
+        get
+        {
+            lock (_gate)
+                return _latest.Count;
+        }
+    }
 
     /// <summary>
     /// Gets the number of sink or subscription callbacks that threw while handling
@@ -199,7 +214,8 @@ public sealed class TelemetryBus : ITelemetryPublisher, IDisposable
         if (metricName == null)
             throw new ArgumentNullException(nameof(metricName));
 
-        return _latest.TryGetValue(new TelemetryKey(deviceId, metricName), out latest);
+        lock (_gate)
+            return _latest.TryGetValue(new TelemetryKey(deviceId, metricName), out latest);
     }
 
     /// <summary>
@@ -260,9 +276,12 @@ public sealed class TelemetryBus : ITelemetryPublisher, IDisposable
     /// </summary>
     public TelemetryEvent[] GetLatestSnapshot()
     {
-        var snapshot = new List<TelemetryEvent>(_latest.Count);
-        foreach (KeyValuePair<TelemetryKey, TelemetryEvent> pair in _latest)
-            snapshot.Add(pair.Value);
+        var snapshot = new List<TelemetryEvent>();
+        lock (_gate)
+        {
+            foreach (KeyValuePair<TelemetryKey, TelemetryEvent> pair in _latest)
+                snapshot.Add(pair.Value);
+        }
 
         snapshot.Sort(static (left, right) =>
         {
@@ -314,6 +333,7 @@ public sealed class TelemetryBus : ITelemetryPublisher, IDisposable
             subscriptions = _subscriptions;
             Volatile.Write(ref _sinks, Array.Empty<SinkEntry>());
             Volatile.Write(ref _subscriptions, Array.Empty<SubscriptionEntry>());
+            _latest.Clear();
         }
 
         for (int i = 0; i < sinks.Length; i++)
@@ -321,8 +341,6 @@ public sealed class TelemetryBus : ITelemetryPublisher, IDisposable
 
         for (int i = 0; i < subscriptions.Length; i++)
             subscriptions[i].Deactivate();
-
-        _latest.Clear();
     }
 
     private ITelemetrySubscription AddSubscription(SubscriptionEntry entry)
@@ -358,7 +376,13 @@ public sealed class TelemetryBus : ITelemetryPublisher, IDisposable
 
     private void PublishCore(in TelemetryEvent telemetryEvent)
     {
-        _latest[new TelemetryKey(telemetryEvent.DeviceId, telemetryEvent.MetricName)] = telemetryEvent;
+        lock (_gate)
+        {
+            if (_disposed)
+                return;
+
+            _latest[new TelemetryKey(telemetryEvent.DeviceId, telemetryEvent.MetricName)] = telemetryEvent;
+        }
 
         SinkEntry[] sinks = Volatile.Read(ref _sinks);
         for (int i = 0; i < sinks.Length; i++)

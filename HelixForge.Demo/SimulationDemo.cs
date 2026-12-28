@@ -121,8 +121,11 @@ internal static class SimulationDemo
                 describeStatus: () =>
                 {
                     var b = battery.LatestReading;
-                    return $"RPM L={motorLeft.CurrentRpm,7:F0} R={motorRight.CurrentRpm,7:F0} | " +
-                        $"V={b.Voltage,5:F2} SoC={b.ChargeFraction,4:P1}";
+                    telemetry.TryGetLatestScalar("imu-01", "orientation.x", out double busRoll, out _);
+                    telemetry.TryGetLatestScalar("battery-01", "voltage", out double busVoltage, out _);
+                    return $"Tel(roll)={busRoll,7:F4} | " +
+                        $"RPM L={motorLeft.CurrentRpm,7:F0} R={motorRight.CurrentRpm,7:F0} | " +
+                        $"V={busVoltage,5:F2} SoC={b.ChargeFraction,4:P1}";
                 });
 
             finalReading = imu.LatestReading;

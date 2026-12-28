@@ -6,6 +6,13 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 
+  <!-- Opt-in Native AOT/trimming verification (CI uses -p:CheckAot=true). -->
+  <PropertyGroup Condition="'$(CheckAot)' == 'true'">
+    <PublishAot>true</PublishAot>
+    <PublishTrimmed>true</PublishTrimmed>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\HelixForge\HelixForge.csproj" />
     <ProjectReference Include="..\HelixForge.Simulation\HelixForge.Simulation.csproj" />

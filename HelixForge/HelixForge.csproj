@@ -12,8 +12,10 @@
     <PackageLicenseFile>LICENSE</PackageLicenseFile>
     <PackageTags>HelixForge;HardwareAbstraction;Simulation;Robotics;UAV;Telemetry;dotnet-library</PackageTags>
     <PackageReleaseNotes>
-      - GPS data now exposes the satellite count parsed from NMEA GGA and UBX NAV-PVT frames
-      - DeviceTelemetryPublisher publishes satellite_count alongside the existing GPS metrics
+      Stable API with semantic versioning commitment.
+      - Published thread-safety contract for DeviceRegistry (compose up front, read concurrently) with trimming/Native AOT-safe capability lookups
+      - GPS data exposes the satellite count parsed from NMEA GGA and UBX NAV-PVT frames; DeviceTelemetryPublisher publishes satellite_count
+      - SourceLink enabled
     </PackageReleaseNotes>
     <PackageProjectUrl>https://github.com/teklot/HelixForge</PackageProjectUrl>
     <RepositoryUrl>https://github.com/teklot/HelixForge.git</RepositoryUrl>

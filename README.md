@@ -74,6 +74,8 @@ HelixForge is a shared abstraction layer for hardware on .NET — **the vocabula
   - [`PwmMotorDevice`](#pwmmotordevice)
   - [`DShotMotorDevice` / `DShotCodec`](#dshotmotordevice--dshotcodec)
 - [Testing Fakes](#testing-fakes)
+- [Tutorials](#tutorials)
+- [API Stability and Thread Safety](#api-stability-and-thread-safety)
 - [Supported Frameworks](#supported-frameworks)
 
 ## The Problem
@@ -558,7 +560,7 @@ IReadOnlyList<IDevice> devices = registry.GetAllDevices();      // registration 
 
 `GetAllByType<T>()` and `GetAllImplementing<T>()` return cached snapshot arrays in registration order; the array is invalidated by the next registration change and must not be mutated. `GetAllImplementing<T>()` also matches optional capability interfaces such as `ITickable` and `IDeviceHealth`.
 
-**Threading:** registration and unregistration are expected during composition, before the runtime loop starts. Read the registry from the loop, populate it up front.
+**Thread-safety contract:** registration and unregistration are composition-time operations and must finish before the runtime loop starts. Once composition is complete, all read methods (`GetById`, `GetByType<T>`, `GetAllByType<T>`, `GetAllImplementing<T>`, `GetAllDevices`, `Contains`, `Count`) are safe to call concurrently from readers. Typed lookups use cached snapshot arrays invalidated by later registration changes and must not be mutated. Capability lookups use runtime `is T` checks rather than `Type.GetInterfaces()`, so they are trimming- and Native AOT-safe.
 
 ### `SimulationEngine`
 Deterministic time-step coordinator. Advances virtual time and drives every registered `ITickable` device through a multi-rate scheduler.
@@ -656,7 +658,7 @@ bus.RemoveSink(sink);
 bus.Dispose();
 ```
 
-Add or remove sinks during setup, before the runtime loop starts; publishing fans out synchronously on the loop thread. Slow sinks belong behind a `BufferedSink`, which moves their work to a background thread without blocking the producer.
+Publishing fans out synchronously on the calling thread. Slow sinks belong behind a `BufferedSink`, which moves their work to a background thread without blocking the producer.
 
 `TelemetryBus` also exposes an in-process read side. The latest value for every device/metric pair is cached, and typed subscriptions deliver live events without a sink:
 
@@ -674,7 +676,9 @@ using ITelemetrySubscription all =
     bus.Subscribe(null, null, e => { /* every event */ });
 ```
 
-A `null` device ID or metric name is a wildcard. Subscriptions receive live events only; nothing is replayed. Disposing the handle stops delivery and removes it from `SubscriptionCount`. `SinkCount`, `SubscriptionCount`, and `LatestCount` report the current sizes, `GetSinkStats()` returns per-sink failure counts, and `FailedPublishCount` / `LastFailure` aggregate sink and subscription failures without ever aborting `Publish`. Registration, subscription, and latest-value reads are thread-safe; a snapshot is a point-in-time copy, not a transactional one.
+A `null` device ID or metric name is a wildcard. Subscriptions receive live events only; nothing is replayed. Disposing the handle stops delivery and removes it from `SubscriptionCount`. `SinkCount`, `SubscriptionCount`, and `LatestCount` report the current sizes, `GetSinkStats()` returns per-sink failure counts, and `FailedPublishCount` / `LastFailure` aggregate sink and subscription failures without ever aborting `Publish`.
+
+**Thread-safety contract:** publishing, sink/subscription registration and removal, latest-value reads, and `Dispose` may all be called concurrently. Registration changes take effect on subsequent publishes; disposal stops new publishes without interrupting an in-flight fan-out. A snapshot is a point-in-time copy, not a transactional one. Steady-state publishing (including the latest-value cache update) is allocation-free.
 
 ### `CsvSink`
 Persists events as tidy-long CSV: `timestamp_ms,device_id,metric,value`. Vector metrics expand into `.x`, `.y`, and `.z` rows; values use invariant culture and `\n` line endings, and fields are RFC 4180 escaped.
@@ -929,7 +933,42 @@ BarometerData reading = barometer.Read();
 `ManualClock` and `ManualDelayStrategy` live in the core `HelixForge` package so they are
 available to any consumer that needs deterministic time.
 
+## Tutorials
+
+### 10-minute golden path (no hardware required)
+
+```shell
+dotnet build HelixForge.slnx --configuration Debug
+dotnet run --project HelixForge.Demo -- --duration 5
+```
+
+This runs the full UAV stabilization control system (`DeviceComposition` → `RuntimeHost` → `SimulationEngine` → `PidController` → `TelemetryBus`) with simulated IMU, differential motors, and battery. Periodic status lines query roll and voltage directly from the telemetry bus, so you can see real-time debugging data without attaching hardware.
+
+To verify the same control law against physical devices without changing application code:
+
+```shell
+dotnet run --project HelixForge.Demo -- --mode real --duration 5
+```
+
+Explore individual device samples with `--sample <mag|baro|servo|gps|control|instruments|telemetry>`, or run `HelixForge.Demo` with no arguments for the interactive menu.
+
+### Verify stability contracts
+
+```shell
+dotnet test HelixForge.Tests/HelixForge.Tests.csproj --configuration Debug
+dotnet run --project HelixForge.Benchmark -- --budget
+```
+
+The budget check asserts exact zero allocations per simulation step (with and without telemetry) plus generous time ceilings. CI additionally runs Release tests, budget assertions, and a Native AOT/trimming publish and smoke test of the demo on both Linux and Windows.
+
+## API Stability and Thread Safety
+
+- **Semantic versioning:** breaking changes require a major version; additive changes land in minor releases and fixes in patches.
+- **Packaging:** SourceLink (`Microsoft.SourceLink.GitHub`) and deterministic CI builds are enabled for all libraries.
+- **Thread-safety contracts:** see [`DeviceRegistry`](#deviceregistry) (compose up front, read concurrently) and [`TelemetryBus`](#telemetrybus) (concurrent publishing, registration, reads, and disposal). `DeviceHealthMonitor` remains runtime-loop owned; `SimulationEngine` is a single-threaded step coordinator.
+- **Boundary commitment:** HelixForge and SignalFlux are standalone libraries that interoperate only through bytes on the wire. HelixForge adds no application-facing transport stacks, stores/replay, general protocol codecs, visualization, or data-plane types. Automated boundary review tests enforce this in `HelixForge.Tests`.
+
 ## Supported Frameworks
 
-- **.NET 10+**: Optimized for maximum performance and Native AOT compatibility.
+- **.NET 10+**: Optimized for maximum performance and Native AOT/trimming compatibility (verified in CI).
 - **.NET Standard 2.0**: Broad compatibility across legacy .NET platforms.

@@ -3,10 +3,19 @@
   <PropertyGroup>
     <TargetFrameworks>netstandard2.0;net10.0</TargetFrameworks>
     <RootNamespace>HelixForge.Instruments</RootNamespace>
+    <GenerateDocumentationFile>True</GenerateDocumentationFile>
+    <Title>HelixForge.Instruments</Title>
+    <Authors>TekLot,$(AssemblyName)</Authors>
     <Description>HelixForge instrument &amp; industrial device models: oscilloscope, DAQ, PLC, bench power supply, and battery cycler contracts with deterministic simulation backends. Standalone library with its own byte stream seam.</Description>
+    <Copyright>Copyright © 2026 TekLot</Copyright>
     <PackageId>HelixForge.Instruments</PackageId>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageLicenseFile>LICENSE</PackageLicenseFile>
     <PackageTags>HelixForge;Instruments;Oscilloscope;DAQ;PLC;SCPI;Simulation</PackageTags>
-    <PackageReleaseNotes>Adds the device-scoped `ScpiInstrument` helper and the Rigol DP832 bench-power-supply driver over `IInstrumentStreamConnection`; transport setup and response pumping remain the host's responsibility.</PackageReleaseNotes>
+    <PackageReleaseNotes>Stable API. Adds the device-scoped `ScpiInstrument` helper and the Rigol DP832 bench-power-supply driver over `IInstrumentStreamConnection`; transport setup and response pumping remain the host's responsibility.</PackageReleaseNotes>
+    <PackageProjectUrl>https://github.com/teklot/HelixForge</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/teklot/HelixForge.git</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
   </PropertyGroup>
 
   <ItemGroup>

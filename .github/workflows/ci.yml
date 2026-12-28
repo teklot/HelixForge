@@ -7,8 +7,13 @@ on:
 jobs:
   build:
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            rid: linux-x64
+          - os: windows-latest
+            rid: win-x64
     runs-on: ${{ matrix.os }}
 
     steps:
@@ -27,3 +32,6 @@ jobs:
 
       - name: Test
         run: dotnet test HelixForge.slnx --configuration Release --no-build
+
+      - name: Benchmark budget check
+        run: dotnet run --project HelixForge.Benchmark/HelixForge.Benchmark.csproj --configuration Release --no-build -- --budget

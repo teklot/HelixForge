@@ -11,7 +11,7 @@
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageLicenseFile>LICENSE</PackageLicenseFile>
     <PackageTags>HelixForge;Control;Robotics;UAV;PID;Kalman;dotnet-library</PackageTags>
-    <PackageReleaseNotes>No API changes in this release; control algorithms are unchanged.</PackageReleaseNotes>
+    <PackageReleaseNotes>Stable API with semantic versioning commitment; control algorithms are unchanged.</PackageReleaseNotes>
     <PackageProjectUrl>https://github.com/teklot/HelixForge</PackageProjectUrl>
     <RepositoryUrl>https://github.com/teklot/HelixForge.git</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
